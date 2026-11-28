@@ -169,6 +169,15 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/nested_array_runtime_integration.cmake
         )
         set_tests_properties(vex_nested_array_llvm_runtime PROPERTIES TIMEOUT 60)
+        add_test(NAME vex_dynamic_array_self_append_llvm
+            COMMAND ${CMAKE_COMMAND}
+                -DVEX_EXECUTABLE=$<TARGET_FILE:vex>
+                -DBACKEND=llvm
+                -DLLVM_CLANG=${VEX_LLVM_CLANG_EXECUTABLE}
+                -DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dynamic_array_self_append.vex
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/dynamic_array_self_append_integration.cmake
+        )
+        set_tests_properties(vex_dynamic_array_self_append_llvm PROPERTIES TIMEOUT 60)
         add_test(NAME vex_fixed_nested_array_llvm_runtime
             COMMAND ${CMAKE_COMMAND}
                 -DVEX_EXECUTABLE=$<TARGET_FILE:vex>
@@ -243,6 +252,14 @@ if(BUILD_TESTING)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/nested_array_runtime_integration.cmake
         )
         set_tests_properties(vex_nested_array_c_runtime PROPERTIES TIMEOUT 60)
+        add_test(NAME vex_dynamic_array_self_append_c
+            COMMAND ${CMAKE_COMMAND}
+                -DVEX_EXECUTABLE=$<TARGET_FILE:vex>
+                -DBACKEND=c
+                -DSOURCE_FILE=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/dynamic_array_self_append.vex
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/dynamic_array_self_append_integration.cmake
+        )
+        set_tests_properties(vex_dynamic_array_self_append_c PROPERTIES TIMEOUT 60)
         add_test(NAME vex_fixed_nested_array_c_runtime
             COMMAND ${CMAKE_COMMAND}
                 -DVEX_EXECUTABLE=$<TARGET_FILE:vex>

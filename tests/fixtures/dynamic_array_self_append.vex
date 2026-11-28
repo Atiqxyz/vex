@@ -1,0 +1,54 @@
+struct Sample {
+    id: int,
+    values: int[]
+}
+
+make main() {
+    let numbers: int[] = []
+    push(numbers, 10)
+    push(numbers, 20)
+    push(numbers, 30)
+    push(numbers, 40)
+    say(capacity(numbers))
+    push(numbers, numbers[0])
+    say(length(numbers))
+    say(numbers[4])
+    say(capacity(numbers))
+
+    let rows: int[][] = []
+    push(rows, [1, 2])
+    push(rows, [3, 4])
+    push(rows, [5, 6])
+    push(rows, [7, 8])
+    say(capacity(rows))
+    push(rows, rows[0])
+    push(rows[4], 9)
+    say(length(rows[0]))
+    say(rows[0][2])
+    say(rows[4][2])
+    say(capacity(rows))
+
+    let fixed_rows: int[][2] = []
+    push(fixed_rows, [11, 12])
+    push(fixed_rows, [21, 22])
+    push(fixed_rows, [31, 32])
+    push(fixed_rows, [41, 42])
+    say(capacity(fixed_rows))
+    push(fixed_rows, fixed_rows[0])
+    fixed_rows[4][0] = 99
+    say(fixed_rows[0][0])
+    say(fixed_rows[4][0])
+    say(capacity(fixed_rows))
+
+    let records: Sample[] = []
+    push(records, Sample { id: 1, values: [1, 2] })
+    push(records, Sample { id: 2, values: [3, 4] })
+    push(records, Sample { id: 3, values: [5, 6] })
+    push(records, Sample { id: 4, values: [7, 8] })
+    say(capacity(records))
+    push(records, records[0])
+    records[4].values[0] = 77
+    say(records[0].values[0])
+    say(records[4].id)
+    say(capacity(records))
+}

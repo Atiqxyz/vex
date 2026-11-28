@@ -13,6 +13,14 @@
 
 A failed `realloc` leaves the old buffer pointer valid under the C allocation contract. Both generated runtimes terminate immediately on failure, so they do not continue with a partially updated header. Capacity and length are changed only after successful allocation and copying.
 
+## Self-aliasing append and reallocation
+
+A dynamic-array append may grow the backing buffer with `realloc`. The element argument must therefore be a value snapshot before the runtime helper can move that buffer. This makes `push(values, values[0])` valid even when the array is full and the append forces growth.
+
+The C backend emits a typed temporary for every `ArrayPush` element. The LLVM backend passes the operand's SSA value slot; an `ArrayGet` has already loaded the element into that slot before the append helper runs. Neither backend passes a pointer into the old element buffer as the append source. Copying an element preserves its normal VEX semantics: fixed aggregates copy inline, while dynamic-array and string descriptors keep their shared references.
+
+The dedicated `dynamic_array_self_append.vex` integration fixture fills each outer array to its initial capacity before self-appending a scalar, a dynamic row, a fixed row, and a structure containing a dynamic-array field. It then checks the expected copy/alias behavior after growth in both C and LLVM.
+
 ## Normal completion and traps
 
 - The generated entry wrapper releases every registered dynamic-array header and its current element buffer exactly once.
