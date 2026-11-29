@@ -319,7 +319,7 @@ A dynamic `byte[]` is the current mutable binary-buffer type. It is separate fro
 - `write_file(path, bytes) -> int` opens in binary write mode (truncating an existing file), writes the complete buffer, and returns the byte count or `-1` on ordinary I/O failure. A failure after partial output may leave a partially written file.
 - File paths must be non-empty and must not contain embedded NUL bytes. Both file operations close the file before returning; no long-lived handle is exposed.
 - File-I/O failure reporting currently uses the `-1` sentinel. A general `Result` type, structured OS error values, streaming file handles, and directory APIs are not implemented.
-- Buffer allocations follow the existing dynamic-array program-lifetime runtime model. Allocation failure traps. The language still has no borrowed slice or general ownership/borrowing checker.
+- Buffer allocations follow the existing dynamic-array program-lifetime runtime model. Allocation failure traps. The language still has no borrowed slice or general ownership/borrowing checker, no user-visible allocator selection, and no deterministic allocation-failure test interface.
 
 The C and LLVM backends implement these operations with the same checked bounds, unsigned width, byte order, append/truncate, and error-return behavior. They are compiler-known runtime operations rather than importable modules.
 

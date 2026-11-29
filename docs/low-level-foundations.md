@@ -24,7 +24,7 @@ References and slices are distinct abstractions. References carry lifetime and m
 
 ## Allocation and ownership
 
-Allocation is an explicit policy. The allocator contract carries context, size, required alignment, and matching deallocation. Reallocation preserves allocator identity. Size arithmetic is checked before allocator calls.
+Allocation is an explicit policy. The allocator contract carries context, size, required alignment, and matching deallocation. Reallocation preserves allocator identity. Size arithmetic is checked before allocator calls. Before exposing a VEX-level allocator API, the generated runtime should use a per-execution context with this same size/alignment contract for deterministic C/LLVM failure tests; see [allocator test seam design](allocator-test-seam-design.md).
 
 Provide a useful default allocator while allowing custom arenas, pools, fixed buffers, and specialized allocators. Dynamic arrays and strings must retain enough allocator identity to be released by the allocator that created them. Do not introduce a tracing garbage collector as a hidden requirement.
 
