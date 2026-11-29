@@ -38,6 +38,6 @@ make main() {
 - Floating-point domain errors and exceptional values follow the platform C math library behavior.
 - This is the first slice of the standard library, not a complete scientific-computing API.
 
-## Planned expansion
+## Scope
 
-Future library work can add constants, additional trigonometric and transcendental functions, numeric utilities, string operations, file I/O, and time/system facilities. New functions should be added with explicit signatures, IR verification rules, backend behavior, documentation, and executable integration tests.
+This document describes only the mathematical built-ins available in the current implementation. It does not define a complete or stable standard-library API.

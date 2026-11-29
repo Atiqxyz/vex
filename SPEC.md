@@ -15,12 +15,10 @@ This document distinguishes current project decisions from provisional syntax an
 - **Blocks:** curly braces delimit blocks. Indentation is for readability and has no structural meaning.
 - **Calls:** function calls use parentheses, including standard-library calls such as `say("Hello")`.
 - **Multiline expressions:** square brackets explicitly wrap one expression that spans multiple physical lines. They are grouping syntax, not array literals or indexing in this initial grammar.
-- **Compiler implementation:** the initial compiler is written in C++20. This does not constrain the language implementation forever.
-- **Backend direction:** the IR is backend-independent; the first implemented source-generation target is portable C11. C is a bootstrap backend, not the language definition.
 
 ## 2. Provisional syntax
 
-The examples below describe the current design direction. The parser implements this initial syntax subset, and the semantic checker validates the supported primitive rules. Execution is not implemented.
+The examples below describe the current syntax draft. The compiler can build and execute programs within the supported subset; syntax that is recognized by the parser but not accepted by semantic analysis is identified explicitly below.
 
 ### Functions and bindings
 
@@ -181,54 +179,17 @@ The selected direction is hybrid, but a complete memory model has not been desig
 - pointer semantics and safety boundaries;
 - interaction with collections and strings.
 
-No default tracing garbage collector is currently planned. This is a preference, not a finalized guarantee.
+This draft does not specify a default tracing garbage collector or finalize the runtime's allocation strategy.
 
-## 7. Compiler milestones
+## 7. Unspecified areas
 
-1. Source management, diagnostics, and lexing.
-2. Parser and AST.
-3. Initial name resolution and static type checking.
-4. Typed, backend-independent intermediate representation (initial SSA IR, verifier, and lowering implemented).
-5. Initial C source-generation backend (implemented); executable generation and native code generation remain future work.
-6. Runtime, standard library, and memory model implementation.
-7. Native toolchain integration and editor tooling.
-8. Optimization, releases, and eventual self-hosting research.
-
-### Initial typed IR implemented
-
-The compiler exposes a typed, backend-independent SSA intermediate representation for the currently supported language subset.
-
-- Values have explicit primitive IR types and unique SSA identifiers.
-- Functions contain ordered basic blocks; each block has one explicit terminator.
-- Basic-block parameters represent values passed along incoming control-flow edges. They provide SSA merge points without requiring phi instructions in the IR syntax.
-- The initial instruction set covers constants, numeric and logical operations, comparisons, integer-to-float widening, direct calls, and the `say` intrinsic.
-- The lowering pass consumes semantic-model information instead of repeating name resolution or type inference.
-- `if` branches, short-circuit logical expressions, and `repeat` loops lower into explicit control-flow graphs.
-- The verifier checks instruction and call types, SSA definitions and uses, branch arguments, terminators, reachability, and dominance.
-- Source spans are retained on IR values and instructions.
-
-### Initial C backend implemented
-
-The `vex emit-c <file.vex>` command runs lexing, parsing, semantic analysis, IR lowering, and IR verification, then emits portable C11 source to standard output.
-
-- Every current IR instruction and terminator has a C representation.
-- VEX `int`, `float`, `bool`, `string`, and `void` map to `int64_t`, `double`, `bool`, a length-aware byte string, and `void`.
-- Basic-block parameters are emitted as local SSA variables with parallel edge-copy temporaries, preserving merge and loop semantics.
-- Direct calls use generated private C symbols, with prototypes emitted before definitions so forward VEX calls work.
-- `say` prints integers, floating-point values, booleans, and strings followed by a newline.
-- A zero-argument VEX `main()` is adapted to the C entry point. It may return `void` or `int`; an integer result must be in the process exit-code range 0 through 255.
-- Signed integer arithmetic is checked. Overflow, division or remainder by zero, and the `INT64_MIN / -1` and `INT64_MIN % -1` cases produce a runtime failure instead of invoking C signed-overflow undefined behavior.
-- String literals are decoded from VEX escapes and emitted as length-aware byte sequences, so embedded NUL bytes are retained.
-
-The backend emits C source only. It does not invoke a C compiler, link an executable, or execute VEX programs. Those are the next integration milestone.
-
-## 8. Open language-design questions
+The following areas are outside the guarantees of this draft. Their absence should be treated as an implementation or language-design limitation, not as an implied behavior:
 
 - whether `const` means immutable binding only or compile-time evaluation;
-- string interpolation and escaping;
+- string interpolation and escaping beyond the lexical rules above;
 - function overloading and default arguments;
 - array and structure layout;
 - ownership, borrowing, and pointer safety;
 - module and import syntax;
 - ABI and foreign-function interface;
-- target architectures and optimization strategy.
+- target architectures and optimization semantics.
