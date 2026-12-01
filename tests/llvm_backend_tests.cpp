@@ -111,6 +111,17 @@ void test_llvm_backend_emits_ir(TestContext& tests) {
     }
 }
 
+void test_llvm_backend_emits_callable_output_mode(TestContext& tests) {
+    const vex::BackendOptions options{vex::BackendOutputMode::Callable};
+    const vex::BackendResult result =
+        vex::LLVMBackend{}.emit(simple_main_module(), options);
+    tests.check(!result.has_errors(), "LLVM backend accepts callable output mode");
+    tests.check(result.output.find("define i32 @vex_run()") != std::string::npos,
+                "LLVM callable mode exports the vex_run harness entry");
+    tests.check(result.output.find("define i32 @main()") == std::string::npos,
+                "LLVM callable mode omits the process main wrapper");
+}
+
 void test_llvm_backend_guards_nested_fixed_stack_storage(TestContext& tests) {
     const vex::BackendResult result = vex::LLVMBackend{}.emit(nested_fixed_stack_module());
     tests.check(!result.has_errors(), "LLVM backend accepts nested fixed aggregate IR for target-layout checks");
@@ -163,6 +174,7 @@ void test_llvm_backend_rejects_invalid_entry_point(TestContext& tests) {
 void run_llvm_backend_tests(TestContext& tests) {
     test_llvm_backend_is_registered(tests);
     test_llvm_backend_emits_ir(tests);
+    test_llvm_backend_emits_callable_output_mode(tests);
     test_llvm_backend_guards_nested_fixed_stack_storage(tests);
     test_llvm_backend_checks_allocation_failures_and_exit_cleanup(tests);
     test_llvm_backend_rejects_invalid_entry_point(tests);

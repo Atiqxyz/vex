@@ -19,11 +19,13 @@ struct CBackendResult {
 class CBackend final : public Backend {
 public:
     [[nodiscard]] std::string_view name() const noexcept override;
-    [[nodiscard]] BackendResult emit(const IRModule& module) const override;
+    [[nodiscard]] BackendResult emit(
+        const IRModule& module, BackendOptions options = {}) const override;
 
     // Retained as the C-specific API for callers that need the generated
     // source field rather than the backend-neutral output field.
-    [[nodiscard]] CBackendResult generate(const IRModule& module) const;
+    [[nodiscard]] CBackendResult generate(
+        const IRModule& module, BackendOptions options = {}) const;
 };
 
 } // namespace vex

@@ -8,7 +8,8 @@ namespace vex {
 class LLVMBackend final : public Backend {
 public:
     [[nodiscard]] std::string_view name() const noexcept override;
-    [[nodiscard]] BackendResult emit(const IRModule& module) const override;
+    [[nodiscard]] BackendResult emit(
+        const IRModule& module, BackendOptions options = {}) const override;
 };
 
 } // namespace vex

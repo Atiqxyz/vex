@@ -100,6 +100,17 @@ void test_c_backend_emits_typed_c(TestContext& tests) {
     }
 }
 
+void test_c_backend_emits_callable_output_mode(TestContext& tests) {
+    const vex::BackendOptions options{vex::BackendOutputMode::Callable};
+    const vex::CBackendResult result =
+        vex::CBackend{}.generate(simple_main_module(), options);
+    tests.check(!result.has_errors(), "C backend accepts callable output mode");
+    tests.check(result.source.find("int vex_run(void)") != std::string::npos,
+                "C callable mode exports the vex_run harness entry");
+    tests.check(result.source.find("int main(void)") == std::string::npos,
+                "C callable mode omits the process main wrapper");
+}
+
 void test_c_backend_emits_nested_fixed_stack_budget_assertions(TestContext& tests) {
     const vex::CBackendResult result = vex::CBackend{}.generate(nested_fixed_stack_module());
     tests.check(!result.has_errors(), "C backend accepts nested fixed aggregate IR for target-layout checks");
@@ -165,6 +176,7 @@ void test_c_backend_requires_verified_ir(TestContext& tests) {
 
 void run_c_backend_tests(TestContext& tests) {
     test_c_backend_emits_typed_c(tests);
+    test_c_backend_emits_callable_output_mode(tests);
     test_c_backend_emits_nested_fixed_stack_budget_assertions(tests);
     test_c_backend_checks_allocation_failures_and_exit_cleanup(tests);
     test_c_backend_rejects_invalid_entry_point(tests);

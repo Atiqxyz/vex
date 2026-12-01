@@ -1,0 +1,11 @@
+make main() -> int {
+    let values: int[] = []
+    push(values, 7)
+    push(values, 11)
+    push(values, 13)
+    say(values[1])
+
+    let combined = "call" + "able"
+    say(combined)
+    return 0
+}

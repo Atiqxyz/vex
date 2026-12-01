@@ -35,8 +35,8 @@ void print_help() {
         << "  vex parse <file.vex>   Parse a VEX source file and print its AST\n"
         << "  vex check [files...]   Check source files or the discovered project\n"
         << "  vex ir [files...]      Lower a valid program to typed SSA IR\n"
-        << "  vex emit-c [files...]  Emit portable C11 from verified VEX IR\n"
-        << "  vex emit-llvm [files...] Emit LLVM IR from verified VEX IR\n"
+        << "  vex emit-c [--callable] [files...] Emit portable C11 from verified VEX IR\n"
+        << "  vex emit-llvm [--callable] [files...] Emit LLVM IR from verified VEX IR\n"
         << "  vex build [files...]   Build using the project backend or default LLVM\n"
         << "  vex run [files...]     Build and execute using the project backend or LLVM\n"
         << "  vex build-c [files...] Build using the optional C11 backend\n"
@@ -153,7 +153,8 @@ int run_ir(const std::vector<std::string>& paths) {
     return 0;
 }
 
-int run_emit_backend(const std::vector<std::string>& paths, const vex::BackendKind kind) {
+int run_emit_backend(const std::vector<std::string>& paths, const vex::BackendKind kind,
+                     const vex::BackendOptions options = {}) {
     auto source_bundle = read_source_bundle(paths);
     if (!source_bundle) return 2;
     const vex::SourceFile& source = *source_bundle;
@@ -184,7 +185,7 @@ int run_emit_backend(const std::vector<std::string>& paths, const vex::BackendKi
         return 1;
     }
 
-    const vex::BackendResult generated = backend->emit(lowered.module);
+    const vex::BackendResult generated = backend->emit(lowered.module, options);
     vex::print_diagnostics(std::cerr, source, generated.diagnostics);
     if (generated.has_errors()) return 1;
 
@@ -192,12 +193,20 @@ int run_emit_backend(const std::vector<std::string>& paths, const vex::BackendKi
     return 0;
 }
 
-int run_emit_c(const std::vector<std::string>& paths) {
-    return run_emit_backend(paths, vex::BackendKind::C);
+int run_emit_c(const std::vector<std::string>& paths, const bool callable) {
+    const vex::BackendOptions options{
+        callable ? vex::BackendOutputMode::Callable
+                 : vex::BackendOutputMode::StandaloneExecutable
+    };
+    return run_emit_backend(paths, vex::BackendKind::C, options);
 }
 
-int run_emit_llvm(const std::vector<std::string>& paths) {
-    return run_emit_backend(paths, vex::BackendKind::LLVM);
+int run_emit_llvm(const std::vector<std::string>& paths, const bool callable) {
+    const vex::BackendOptions options{
+        callable ? vex::BackendOutputMode::Callable
+                 : vex::BackendOutputMode::StandaloneExecutable
+    };
+    return run_emit_backend(paths, vex::BackendKind::LLVM, options);
 }
 } // namespace
 int main(const int argc, char* argv[]) {
@@ -242,9 +251,13 @@ int main(const int argc, char* argv[]) {
 
     std::vector<std::string> paths;
     std::string output_argument;
+    bool callable_output = false;
     for (int index = 2; index < argc; ++index) {
         const std::string argument = argv[index];
-        if (build_command && argument == "-o") {
+        if ((command == "emit-c" || command == "emit-llvm") &&
+            argument == "--callable") {
+            callable_output = true;
+        } else if (build_command && argument == "-o") {
             if (index + 1 >= argc || !output_argument.empty()) {
                 std::cerr << "error: -o requires exactly one output path\n";
                 return 2;
@@ -266,8 +279,8 @@ int main(const int argc, char* argv[]) {
 
     if (command == "check") return run_check(paths);
     if (command == "ir") return run_ir(paths);
-    if (command == "emit-c") return run_emit_c(paths);
-    if (command == "emit-llvm") return run_emit_llvm(paths);
+    if (command == "emit-c") return run_emit_c(paths, callable_output);
+    if (command == "emit-llvm") return run_emit_llvm(paths, callable_output);
 
     const bool force_c = command == "build-c" || command == "run-c";
     const bool force_llvm = command == "build-llvm" || command == "run-llvm";

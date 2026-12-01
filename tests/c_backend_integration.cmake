@@ -434,3 +434,64 @@ endif()
 if(NOT pointer_output STREQUAL "42\n43\n43\n43\n44\n11\n11\n22\n22\n23\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n10\n16\n11\n11\n11\n")
     message(FATAL_ERROR "C backend pointer fixture produced unexpected output: [${pointer_output}]")
 endif()
+
+# Callable output is linked with a harness that invokes one generated VEX
+# program twice in the same process. Each call must finish normal cleanup.
+set(callable_source "${CMAKE_CURRENT_LIST_DIR}/fixtures/callable_runtime.vex")
+set(callable_harness "${CMAKE_CURRENT_LIST_DIR}/callable_runtime_harness.c")
+set(callable_c "${WORK_DIR}/callable_generated.c")
+if(WIN32)
+    set(callable_executable "${WORK_DIR}/callable_generated.exe")
+else()
+    set(callable_executable "${WORK_DIR}/callable_generated")
+endif()
+execute_process(
+    COMMAND "${VEX_EXECUTABLE}" emit-c --callable "${callable_source}"
+    OUTPUT_FILE "${callable_c}"
+    ERROR_VARIABLE callable_emit_error
+    RESULT_VARIABLE callable_emit_result
+)
+if(NOT callable_emit_result EQUAL 0)
+    message(FATAL_ERROR "C callable emission failed: ${callable_emit_error}")
+endif()
+if(C_COMPILER_ID STREQUAL "MSVC")
+    set(callable_script "${WORK_DIR}/compile_callable_c.bat")
+    file(WRITE "${callable_script}"
+        "@echo off\n"
+        "call \"${vsdevcmd}\" -arch=x64 -host_arch=x64\n"
+        "if errorlevel 1 exit /b 1\n"
+        "cl /nologo /std:c11 /TC \"${callable_c}\" \"${callable_harness}\" \"/Fe:${callable_executable}\"\n"
+        "exit /b %errorlevel%\n"
+    )
+    execute_process(
+        COMMAND cmd /D /C "${callable_script}"
+        RESULT_VARIABLE callable_compile_result
+        OUTPUT_VARIABLE callable_compile_output
+        ERROR_VARIABLE callable_compile_error
+    )
+else()
+    execute_process(
+        COMMAND "${C_COMPILER}" -std=c11 "${callable_c}" "${callable_harness}"
+                -o "${callable_executable}" -lm
+        RESULT_VARIABLE callable_compile_result
+        OUTPUT_VARIABLE callable_compile_output
+        ERROR_VARIABLE callable_compile_error
+    )
+endif()
+if(NOT callable_compile_result EQUAL 0)
+    message(FATAL_ERROR "C callable harness compilation failed: ${callable_compile_output}${callable_compile_error}")
+endif()
+execute_process(
+    COMMAND "${callable_executable}"
+    RESULT_VARIABLE callable_run_result
+    OUTPUT_VARIABLE callable_run_output
+    ERROR_VARIABLE callable_run_error
+)
+if(NOT callable_run_result EQUAL 0)
+    message(FATAL_ERROR "C callable harness failed: ${callable_run_output}${callable_run_error}")
+endif()
+string(REPLACE "\r\n" "\n" callable_run_output "${callable_run_output}")
+set(callable_expected "11\ncallable\n11\ncallable\n")
+if(NOT "${callable_run_output}" STREQUAL "${callable_expected}")
+    message(FATAL_ERROR "C callable harness output mismatch. Expected:${callable_expected}Actual:${callable_run_output}")
+endif()

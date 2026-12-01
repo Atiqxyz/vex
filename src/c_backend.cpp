@@ -203,7 +203,8 @@ std::string escape_c_string(const std::string_view bytes) {
 
 class CEmitter {
 public:
-    explicit CEmitter(const IRModule& module) : module_(module) {}
+    explicit CEmitter(const IRModule& module, const BackendOptions options)
+        : module_(module), options_(options) {}
 
     CBackendResult run() {
         CBackendResult result;
@@ -1541,7 +1542,9 @@ private:
 
     void emit_entry_wrapper() {
         if (!entry_) return;
-        output_ << "int main(void) {\n";
+        const bool standalone =
+            options_.output_mode == BackendOutputMode::StandaloneExecutable;
+        output_ << (standalone ? "int main(void) {\n" : "int vex_run(void) {\n");
         if (entry_->return_type == IRType::Void) {
             output_ << "    " << function_name(entry_->name) << "();\n"
                     << "    vex_array_cleanup();\n"
@@ -1560,6 +1563,7 @@ private:
     }
 
     const IRModule& module_;
+    BackendOptions options_;
     std::set<std::string> emitted_array_shapes_;
     std::unordered_map<std::string, IRValue> emitted_array_types_;
     std::ostringstream output_;
@@ -1580,16 +1584,18 @@ std::string_view CBackend::name() const noexcept {
     return "c";
 }
 
-BackendResult CBackend::emit(const IRModule& module) const {
-    CBackendResult generated = generate(module);
+BackendResult CBackend::emit(
+    const IRModule& module, const BackendOptions options) const {
+    CBackendResult generated = generate(module, options);
     return BackendResult{
         std::move(generated.source),
         std::move(generated.diagnostics)
     };
 }
 
-CBackendResult CBackend::generate(const IRModule& module) const {
-    return CEmitter(module).run();
+CBackendResult CBackend::generate(
+    const IRModule& module, const BackendOptions options) const {
+    return CEmitter(module, options).run();
 }
 
 } // namespace vex

@@ -192,7 +192,8 @@ struct StringGlobal {
 
 class LLVMEmitter {
 public:
-    explicit LLVMEmitter(const IRModule& module) : module_(module) {}
+    explicit LLVMEmitter(const IRModule& module, const BackendOptions options)
+        : module_(module), options_(options) {}
 
     BackendResult run() {
         BackendResult result;
@@ -2300,7 +2301,10 @@ trap:
 
     void emit_entry_wrapper() {
         if (!entry_) return;
-        output_ << "define i32 @main() {\nentry:\n";
+        const bool standalone =
+            options_.output_mode == BackendOutputMode::StandaloneExecutable;
+        output_ << "define i32 @" << (standalone ? "main" : "vex_run")
+                << "() {\nentry:\n";
         if (entry_->return_type == IRType::Void) {
             output_ << "  call void " << function_symbol(entry_->name) << "()\n"
                     << "  call void @vex_array_cleanup()\n"
@@ -2328,6 +2332,7 @@ trap:
     }
 
     const IRModule& module_;
+    BackendOptions options_;
     std::ostringstream output_;
     std::vector<Diagnostic> diagnostics_;
     std::vector<StringGlobal> string_globals_;
@@ -2346,8 +2351,9 @@ std::string_view LLVMBackend::name() const noexcept {
     return "llvm";
 }
 
-BackendResult LLVMBackend::emit(const IRModule& module) const {
-    return LLVMEmitter(module).run();
+BackendResult LLVMBackend::emit(
+    const IRModule& module, const BackendOptions options) const {
+    return LLVMEmitter(module, options).run();
 }
 
 } // namespace vex

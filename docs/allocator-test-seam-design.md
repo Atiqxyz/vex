@@ -1,6 +1,6 @@
 # Internal allocator test seam design
 
-**Status:** design proposal only; no runtime or backend code has been changed to implement this boundary.
+**Status:** the internal callable-output prerequisite is implemented and tested in both backends. The per-execution allocator context and deterministic allocation-failure seam remain design-only; no allocator callbacks or runtime-context ABI have been added.
 
 ## Goal and non-goals
 
@@ -87,3 +87,17 @@ An explicit context pointer is a familiar systems-programming pattern, but VEX s
 ## Implementation boundary
 
 The next implementation patch should update both emitters together, thread the runtime context through generated function signatures/calls and allocation-bearing helpers, move mutable allocation registries into the runtime state, preserve size/alignment through array growth and string cleanup, add the shared harness and C/LLVM failure cases, and then update the runtime audit. It should not change VEX source syntax, the program-lifetime allocation policy, trap semantics, or the four-platform CI matrix.
+
+
+## Implemented prerequisite: callable backend output
+
+The shared backend API now accepts an internal `BackendOptions` value with two output modes:
+
+- `StandaloneExecutable` (default) retains the existing `main` wrapper.
+- `Callable` emits an externally linkable `vex_run()` wrapper and omits the process `main`.
+
+The CLI exposes this only on the code-emission commands as `emit-c --callable` and `emit-llvm --callable`. It is an internal integration/embedding seam, not VEX source syntax and not a stable public ABI.
+
+Both backend integration suites compile the generated output together with the same C harness. The harness calls `vex_run()` twice in one process and checks the same output on each invocation. This verifies that the existing normal-return cleanup resets both registries sufficiently for repeated calls. It does **not** establish per-execution allocator isolation: the current registries are still process-global, and no allocation-failure callback can be injected yet.
+
+The next runtime-context patch should preserve the callable mode and replace the temporary zero-argument `vex_run()` ABI with the designed `vex_run_with_allocator(vex_allocator *)` entry, while threading one runtime-state pointer through all generated functions and helpers.

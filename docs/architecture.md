@@ -152,3 +152,8 @@ The architecture borrows broad design lessons from established compilers, not th
 - [ ] Runtime and standard library expansion
 - [ ] Native machine-code backend
 - [ ] Language server and editor tooling
+
+
+## Internal callable output mode
+
+The backend interface supports an internal output option in addition to the default standalone executable mode. Standalone output continues to generate the host `main` wrapper. Callable output instead exports `vex_run()` and omits the process entry point, allowing a native C harness to link generated C or LLVM output and invoke the same VEX entry more than once in one process. This is compiler/integration infrastructure, not VEX source syntax or a stable embedding ABI. The current allocation registries remain process-global; per-execution runtime state and allocator injection are still pending.
