@@ -406,7 +406,7 @@ if(NOT callable_emit_result EQUAL 0)
     message(FATAL_ERROR "LLVM callable emission failed: ${callable_emit_error}")
 endif()
 execute_process(
-    COMMAND "${LLVM_CLANG}" "${callable_ir}" "${callable_harness}" -o "${callable_executable}" -lm
+    COMMAND "${LLVM_CLANG}" "${callable_ir}" "${callable_harness}" -o "${callable_executable}"
     RESULT_VARIABLE callable_compile_result
     OUTPUT_VARIABLE callable_compile_output
     ERROR_VARIABLE callable_compile_error
