@@ -38,7 +38,7 @@ Dynamic-array headers retain element size and element alignment. Buffer growth c
 - `deallocate` receives the same allocator context, pointer, size, and alignment associated with that allocation. Null pointers are accepted and ignored by the generated runtime.
 - Existing arithmetic/overflow checks run before callbacks. Runtime metadata is updated only after a successful allocation/reallocation.
 - A null result traps immediately in both backends. No recovery or lexical cleanup is promised.
-- The default C adapter rejects alignments greater than `_Alignof(max_align_t)`. Current runtime allocations use ordinary target-derived alignments. Over-aligned user types require a future allocator design.
+- The default C adapter rejects alignments greater than `_Alignof(vex_default_alignment)`, where the generated union combines the fundamental long-double, pointer, and 64-bit integer alignment requirements. This avoids relying on the optional library typedef `max_align_t`, which is not consistently exposed by MSVC's C compiler. Over-aligned user types require a future allocator design.
 
 ## Deterministic integration coverage
 

@@ -36,7 +36,7 @@ Both backend integration suites link the same C callback harness with generated 
 
 The VEX fixture exercises array header allocation, explicit reserve, push growth, byte-slice header and buffer creation, file-read buffer growth, string concatenation, and non-empty string joining. The integration scripts first discover the callback count, then inject failure at every index and reject any run that unexpectedly returns through the harness. A null allocation result retains the existing immediate-trap behavior; these tests do not require or imply recoverable failure.
 
-Callback sizes and alignments are passed on both allocate/resize/deallocate paths. The resize callback follows `realloc`-style failure preservation; the allocator that created a block remains responsible for resizing and releasing it. The default host adapter supports the current target-derived alignments only; over-aligned user types remain future work.
+Callback sizes and alignments are passed on both allocate/resize/deallocate paths. The resize callback follows `realloc`-style failure preservation; the allocator that created a block remains responsible for resizing and releasing it. The default host adapter checks against a generated union combining long-double, pointer, and 64-bit integer alignment requirements; over-aligned user types remain future work.
 
 ## Remaining memory-model work
 
