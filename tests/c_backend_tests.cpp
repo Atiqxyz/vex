@@ -90,10 +90,10 @@ void test_c_backend_emits_typed_c(TestContext& tests) {
     tests.check(has_concat_helper, "C backend emits its string concatenation runtime helper");
     if (has_concat_helper) {
         const std::string_view helper{result.source.data() + concat_start, concat_end - concat_start};
-        const auto first_malloc = helper.find("malloc(");
-        tests.check(first_malloc != std::string_view::npos &&
-                    helper.find("malloc(", first_malloc + 1) == std::string_view::npos,
-                    "C string concatenation uses one allocation for metadata and bytes");
+        const auto first_allocation = helper.find("vex_runtime_allocate(state, allocation_size");
+        tests.check(first_allocation != std::string_view::npos &&
+                    helper.find("vex_runtime_allocate(state, allocation_size", first_allocation + 1) == std::string_view::npos,
+                    "C string concatenation uses one allocator call for metadata and bytes");
         tests.check(helper.find("if (left.length == 0u) return right;") != std::string_view::npos &&
                     helper.find("if (right.length == 0u) return left;") != std::string_view::npos,
                     "C string concatenation returns the non-empty operand without allocating");
@@ -105,8 +105,8 @@ void test_c_backend_emits_callable_output_mode(TestContext& tests) {
     const vex::CBackendResult result =
         vex::CBackend{}.generate(simple_main_module(), options);
     tests.check(!result.has_errors(), "C backend accepts callable output mode");
-    tests.check(result.source.find("int vex_run(void)") != std::string::npos,
-                "C callable mode exports the vex_run harness entry");
+    tests.check(result.source.find("int vex_run_with_allocator(const vex_allocator *allocator)") != std::string::npos,
+                "C callable mode exports the allocator-aware runtime entry");
     tests.check(result.source.find("int main(void)") == std::string::npos,
                 "C callable mode omits the process main wrapper");
 }
@@ -123,19 +123,20 @@ void test_c_backend_emits_nested_fixed_stack_budget_assertions(TestContext& test
 void test_c_backend_checks_allocation_failures_and_exit_cleanup(TestContext& tests) {
     const vex::CBackendResult result = vex::CBackend{}.generate(integer_main_module());
     tests.check(!result.has_errors(), "C backend accepts an integer-returning entry for cleanup verification");
-    tests.check(result.source.find("dynamic array allocation failed") != std::string::npos &&
-                result.source.find("dynamic array reservation failed") != std::string::npos &&
-                result.source.find("dynamic array growth failed") != std::string::npos &&
-                result.source.find("string allocation failed") != std::string::npos &&
-                result.source.find("string join allocation failed") != std::string::npos,
-                "C runtime checks array, growth, reservation, concatenation, and join allocation failures");
-    tests.check(result.source.find("free(array->data);") != std::string::npos &&
-                result.source.find("free(array);") != std::string::npos &&
-                result.source.find("free(allocation);") != std::string::npos,
-                "C runtime releases tracked array buffers, headers, and string allocations");
-    const std::size_t entry = result.source.find("int main(void)");
-    const std::size_t arrays = result.source.find("vex_array_cleanup();", entry);
-    const std::size_t strings = result.source.find("vex_string_cleanup();", arrays);
+    tests.check(result.source.find("state->allocator.allocate(state->allocator.context, size, alignment)") != std::string::npos &&
+                result.source.find("state->allocator.resize(state->allocator.context, pointer, old_size, new_size, alignment)") != std::string::npos &&
+                result.source.find("state->allocator.deallocate(state->allocator.context, pointer, size, alignment)") != std::string::npos &&
+                result.source.find("memory allocation failed") != std::string::npos &&
+                result.source.find("memory reallocation failed") != std::string::npos,
+                "C runtime routes allocation, growth, and release through per-execution allocator callbacks");
+    tests.check(result.source.find("state->arrays") != std::string::npos &&
+                result.source.find("state->strings") != std::string::npos &&
+                result.source.find("array->element_alignment") != std::string::npos &&
+                result.source.find("allocation->allocation_size") != std::string::npos,
+                "C runtime tracks per-execution allocations with matching size and alignment metadata");
+    const std::size_t entry = result.source.find("int vex_run_with_allocator(");
+    const std::size_t arrays = result.source.find("vex_array_cleanup(&vex_state);", entry);
+    const std::size_t strings = result.source.find("vex_string_cleanup(&vex_state);", arrays);
     const std::size_t invalid_status = result.source.find("vex_status < 0", strings);
     tests.check(entry != std::string::npos && arrays > entry && strings > arrays &&
                 invalid_status > strings,

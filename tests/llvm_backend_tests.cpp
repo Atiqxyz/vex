@@ -86,8 +86,8 @@ void test_llvm_backend_emits_ir(TestContext& tests) {
     tests.check(!result.has_errors(), "LLVM backend accepts valid verified IR");
     tests.check(result.output.find("define i32 @main()") != std::string::npos,
                 "LLVM backend emits a native entry-point wrapper");
-    tests.check(result.output.find("define internal void @vex_fn_main()") != std::string::npos,
-                "LLVM backend emits the VEX main function");
+    tests.check(result.output.find("define internal void @vex_fn_main(ptr %vex_state)") != std::string::npos,
+                "LLVM backend emits the VEX main function with its hidden runtime context");
     tests.check(result.output.find("@printf") != std::string::npos,
                 "LLVM backend lowers say to its runtime output");
     tests.check(result.output.find("add i64 0, 42") != std::string::npos,
@@ -101,10 +101,10 @@ void test_llvm_backend_emits_ir(TestContext& tests) {
     tests.check(has_concat_helper, "LLVM backend emits its string concatenation runtime helper");
     if (has_concat_helper) {
         const std::string_view helper{result.output.data() + concat_start, concat_end - concat_start};
-        const auto first_malloc = helper.find("call ptr @malloc(i64");
-        tests.check(first_malloc != std::string_view::npos &&
-                    helper.find("call ptr @malloc(i64", first_malloc + 1) == std::string_view::npos,
-                    "LLVM string concatenation uses one allocation for metadata and bytes");
+        const auto first_allocation = helper.find("call ptr @vex_runtime_allocate(ptr %state, i64 %allocation_size, i64 8)");
+        tests.check(first_allocation != std::string_view::npos &&
+                    helper.find("call ptr @vex_runtime_allocate(ptr %state, i64 %allocation_size, i64 8)", first_allocation + 1) == std::string_view::npos,
+                    "LLVM string concatenation uses one allocator call for metadata and bytes");
         tests.check(helper.find("ret { ptr, i64 } %right") != std::string_view::npos &&
                     helper.find("ret { ptr, i64 } %left") != std::string_view::npos,
                     "LLVM string concatenation returns the non-empty operand without allocating");
@@ -116,8 +116,8 @@ void test_llvm_backend_emits_callable_output_mode(TestContext& tests) {
     const vex::BackendResult result =
         vex::LLVMBackend{}.emit(simple_main_module(), options);
     tests.check(!result.has_errors(), "LLVM backend accepts callable output mode");
-    tests.check(result.output.find("define i32 @vex_run()") != std::string::npos,
-                "LLVM callable mode exports the vex_run harness entry");
+    tests.check(result.output.find("define i32 @vex_run_with_allocator(ptr %allocator)") != std::string::npos,
+                "LLVM callable mode exports the allocator-aware runtime entry");
     tests.check(result.output.find("define i32 @main()") == std::string::npos,
                 "LLVM callable mode omits the process main wrapper");
 }
@@ -138,20 +138,20 @@ void test_llvm_backend_checks_allocation_failures_and_exit_cleanup(TestContext& 
     const vex::BackendResult result = vex::LLVMBackend{}.emit(integer_main_module());
     tests.check(!result.has_errors(), "LLVM backend accepts an integer-returning entry for cleanup verification");
     tests.check(result.output.find("%header_size = ptrtoint ptr %header_end to i64") != std::string::npos &&
-                result.output.find("call ptr @malloc(i64 %header_size)") != std::string::npos &&
+                result.output.find("call ptr @vex_runtime_allocate(ptr %state, i64 %header_size, i64 8)") != std::string::npos &&
                 result.output.find("call ptr @malloc(i64 40)") == std::string::npos,
                 "LLVM derives dynamic-array header allocation size from the target data layout");
-    tests.check(result.output.find("%failed = icmp eq ptr %array, null") != std::string::npos &&
-                result.output.find("%allocation_failed = icmp eq ptr %new_data, null") != std::string::npos &&
-                result.output.find("%allocation_failed = icmp eq ptr %node, null") != std::string::npos,
-                "LLVM runtime checks dynamic-array header, buffer, and string allocations");
-    tests.check(result.output.find("call void @free(ptr %data)") != std::string::npos &&
-                result.output.find("call void @free(ptr %current)") != std::string::npos &&
-                result.output.find("call void @free(ptr %node)") != std::string::npos,
-                "LLVM runtime releases tracked array buffers, headers, and string allocations");
+    tests.check(result.output.find("call ptr %callback(ptr %context, i64 %size, i64 %alignment)") != std::string::npos &&
+                result.output.find("call ptr %callback(ptr %context, ptr %pointer, i64 %old_size, i64 %new_size, i64 %alignment)") != std::string::npos &&
+                result.output.find("%failed = icmp eq ptr %memory, null") != std::string::npos,
+                "LLVM runtime checks allocation and resize callback failures");
+    tests.check(result.output.find("call void @vex_runtime_deallocate(ptr %state, ptr %data, i64 %old_bytes, i64 %element_alignment)") != std::string::npos &&
+                result.output.find("call void @vex_runtime_deallocate(ptr %state, ptr %current, i64 %header_size, i64 8)") != std::string::npos &&
+                result.output.find("call void @vex_runtime_deallocate(ptr %state, ptr %node, i64 %allocation_size, i64 8)") != std::string::npos,
+                "LLVM runtime releases tracked allocations through the same allocator instance");
     const std::size_t invalid_exit = result.output.find("vex_invalid_exit:");
-    const std::size_t arrays = result.output.find("call void @vex_array_cleanup()", invalid_exit);
-    const std::size_t strings = result.output.find("call void @vex_string_cleanup()", arrays);
+    const std::size_t arrays = result.output.find("call void @vex_array_cleanup(ptr %state)", invalid_exit);
+    const std::size_t strings = result.output.find("call void @vex_string_cleanup(ptr %state)", arrays);
     const std::size_t trap = result.output.find("call void @llvm.trap()", strings);
     tests.check(invalid_exit != std::string::npos && arrays > invalid_exit &&
                 strings > arrays && trap > strings,

@@ -878,14 +878,14 @@ void test_string_join_lowering_and_backends(TestContext& tests) {
 
     const vex::CBackendResult c = vex::CBackend{}.generate(lowered.module);
     tests.check(!c.has_errors() &&
-                c.source.find("vex_string_join(vex_v_") != std::string::npos &&
-                c.source.find("static vex_string vex_string_join(vex_array *parts)") != std::string::npos,
-                "C backend emits and calls the checked string-join runtime helper");
+                c.source.find("vex_string_join(vex_state, vex_v_") != std::string::npos &&
+                c.source.find("static vex_string vex_string_join(vex_runtime_state *state, vex_array *parts)") != std::string::npos,
+                "C backend emits and calls the checked string-join helper with runtime context");
     const vex::BackendResult llvm = vex::LLVMBackend{}.emit(lowered.module);
     tests.check(!llvm.has_errors() &&
-                llvm.output.find("call { ptr, i64 } @vex_string_join(ptr ") != std::string::npos &&
-                llvm.output.find("define internal { ptr, i64 } @vex_string_join(ptr %parts)") != std::string::npos,
-                "LLVM backend emits and calls the checked string-join runtime helper");
+                llvm.output.find("call { ptr, i64 } @vex_string_join(ptr %vex_state, ptr ") != std::string::npos &&
+                llvm.output.find("define internal { ptr, i64 } @vex_string_join(ptr %state, ptr %parts)") != std::string::npos,
+                "LLVM backend emits and calls the checked string-join helper with runtime context");
 
     const auto c_join_start = c.source.find("static vex_string vex_string_join");
     const auto c_join_end = c.source.find("static void vex_string_cleanup", c_join_start);
@@ -895,9 +895,9 @@ void test_string_join_lowering_and_backends(TestContext& tests) {
     if (has_c_join_helper) {
         const std::string_view helper{c.source.data() + c_join_start,
                                       c_join_end - c_join_start};
-        const auto allocation = helper.find("malloc(");
+        const auto allocation = helper.find("vex_runtime_allocate(state, allocation_size");
         c_join_uses_one_allocation = allocation != std::string_view::npos &&
-            helper.find("malloc(", allocation + 1) == std::string_view::npos &&
+            helper.find("vex_runtime_allocate(state, allocation_size", allocation + 1) == std::string_view::npos &&
             helper.find("if (length == 0u) return") < allocation;
     }
     tests.check(c_join_uses_one_allocation,
@@ -914,9 +914,9 @@ void test_string_join_lowering_and_backends(TestContext& tests) {
         const std::string_view helper{llvm.output.data() + llvm_join_start,
                                       llvm_join_end - llvm_join_start};
         const auto empty_return = helper.find("ret { ptr, i64 } %empty_result");
-        const auto allocation = helper.find("call ptr @malloc(i64");
+        const auto allocation = helper.find("call ptr @vex_runtime_allocate(ptr %state, i64 %allocation_size, i64 8)");
         llvm_join_uses_one_allocation = allocation != std::string_view::npos &&
-            helper.find("call ptr @malloc(i64", allocation + 1) == std::string_view::npos &&
+            helper.find("call ptr @vex_runtime_allocate(ptr %state, i64 %allocation_size, i64 8)", allocation + 1) == std::string_view::npos &&
             empty_return < allocation;
     }
     tests.check(llvm_join_uses_one_allocation,
