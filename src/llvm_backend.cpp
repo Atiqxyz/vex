@@ -211,6 +211,7 @@ public:
         emit_header();
         emit_string_globals();
         emit_runtime_declarations();
+        emit_allocator_runtime_helpers();
         emit_string_runtime_helpers();
         emit_checked_integer_helpers();
         emit_checked_array_index_helper();
@@ -298,8 +299,11 @@ private:
                    "c\"false\\00\", align 1\n"
                 << "@.vex_file_read_mode = private unnamed_addr constant [3 x i8] c\"rb\\00\", align 1\n"
                 << "@.vex_file_write_mode = private unnamed_addr constant [3 x i8] c\"wb\\00\", align 1\n"
-                << "%vex.array = type { ptr, i64, i64, i64, ptr }\n"
-                << "%vex.string.node = type { ptr, [0 x i8] }\n";
+                << "%vex.allocator = type { ptr, ptr, ptr, ptr }\n"
+                << "%vex.runtime = type { %vex.allocator, ptr, ptr }\n"
+                << "%vex.array = type { ptr, i64, i64, i64, i64, ptr }\n"
+                << "%vex.string.node = type { ptr, i64, [0 x i8] }\n"
+                << "@vex_default_allocator = private constant %vex.allocator { ptr null, ptr @vex_default_allocate, ptr @vex_default_resize, ptr @vex_default_deallocate }, align 8\n";
         for (const IREnumType& enumeration : module_.enum_types) {
             std::string error;
             const auto enum_layout = target_layout_.layout_of_enum(
@@ -328,8 +332,7 @@ private:
             }
             output_ << " }\n";
         }
-        output_ << "@vex_array_head = internal global ptr null\n"
-                << "@vex_string_head = internal global ptr null\n\n";
+        output_ << "\n";
     }
 
     void emit_string_globals() {
@@ -369,9 +372,81 @@ private:
                 << "declare double @fabs(double)\n\n";
     }
 
+    void emit_allocator_runtime_helpers() {
+        output_ << R"IR(
+define internal ptr @vex_default_allocate(ptr %context, i64 %size, i64 %alignment) {
+entry:
+  %memory = call ptr @malloc(i64 %size)
+  ret ptr %memory
+}
+
+define internal ptr @vex_default_resize(ptr %context, ptr %pointer, i64 %old_size, i64 %new_size, i64 %alignment) {
+entry:
+  %memory = call ptr @realloc(ptr %pointer, i64 %new_size)
+  ret ptr %memory
+}
+
+define internal void @vex_default_deallocate(ptr %context, ptr %pointer, i64 %size, i64 %alignment) {
+entry:
+  call void @free(ptr %pointer)
+  ret void
+}
+
+define internal ptr @vex_runtime_allocate(ptr %state, i64 %size, i64 %alignment) {
+entry:
+  %allocator_ptr = getelementptr inbounds %vex.runtime, ptr %state, i32 0, i32 0
+  %context_ptr = getelementptr inbounds %vex.allocator, ptr %allocator_ptr, i32 0, i32 0
+  %callback_ptr = getelementptr inbounds %vex.allocator, ptr %allocator_ptr, i32 0, i32 1
+  %context = load ptr, ptr %context_ptr
+  %callback = load ptr, ptr %callback_ptr
+  %memory = call ptr %callback(ptr %context, i64 %size, i64 %alignment)
+  %failed = icmp eq ptr %memory, null
+  br i1 %failed, label %trap, label %ok
+ok:
+  ret ptr %memory
+trap:
+  call void @llvm.trap()
+  unreachable
+}
+
+define internal ptr @vex_runtime_resize(ptr %state, ptr %pointer, i64 %old_size, i64 %new_size, i64 %alignment) {
+entry:
+  %allocator_ptr = getelementptr inbounds %vex.runtime, ptr %state, i32 0, i32 0
+  %context_ptr = getelementptr inbounds %vex.allocator, ptr %allocator_ptr, i32 0, i32 0
+  %callback_ptr = getelementptr inbounds %vex.allocator, ptr %allocator_ptr, i32 0, i32 2
+  %context = load ptr, ptr %context_ptr
+  %callback = load ptr, ptr %callback_ptr
+  %memory = call ptr %callback(ptr %context, ptr %pointer, i64 %old_size, i64 %new_size, i64 %alignment)
+  %failed = icmp eq ptr %memory, null
+  br i1 %failed, label %trap, label %ok
+ok:
+  ret ptr %memory
+trap:
+  call void @llvm.trap()
+  unreachable
+}
+
+define internal void @vex_runtime_deallocate(ptr %state, ptr %pointer, i64 %size, i64 %alignment) {
+entry:
+  %is_null = icmp eq ptr %pointer, null
+  br i1 %is_null, label %done, label %release
+release:
+  %allocator_ptr = getelementptr inbounds %vex.runtime, ptr %state, i32 0, i32 0
+  %context_ptr = getelementptr inbounds %vex.allocator, ptr %allocator_ptr, i32 0, i32 0
+  %callback_ptr = getelementptr inbounds %vex.allocator, ptr %allocator_ptr, i32 0, i32 3
+  %context = load ptr, ptr %context_ptr
+  %callback = load ptr, ptr %callback_ptr
+  call void %callback(ptr %context, ptr %pointer, i64 %size, i64 %alignment)
+  br label %done
+done:
+  ret void
+}
+)IR";
+    }
+
     void emit_string_runtime_helpers() {
         output_ << R"IR(
-define internal { ptr, i64 } @vex_string_concat({ ptr, i64 } %left, { ptr, i64 } %right) {
+define internal { ptr, i64 } @vex_string_concat(ptr %state, { ptr, i64 } %left, { ptr, i64 } %right) {
 entry:
   %left_data = extractvalue { ptr, i64 } %left, 0
   %left_length = extractvalue { ptr, i64 } %left, 1
@@ -403,15 +478,18 @@ check_payload_size:
   %size_overflow = or i1 %payload_overflow, %allocation_overflow
   br i1 %size_overflow, label %trap, label %allocate
 allocate:
-  %node = call ptr @malloc(i64 %allocation_size)
+  %node = call ptr @vex_runtime_allocate(ptr %state, i64 %allocation_size, i64 8)
   %allocation_failed = icmp eq ptr %node, null
   br i1 %allocation_failed, label %trap, label %register_allocation
 register_allocation:
   %next_pointer = getelementptr %vex.string.node, ptr %node, i32 0, i32 0
-  %old_head = load ptr, ptr @vex_string_head
+  %string_head_pointer = getelementptr inbounds %vex.runtime, ptr %state, i32 0, i32 2
+  %old_head = load ptr, ptr %string_head_pointer
   store ptr %old_head, ptr %next_pointer
-  %data = getelementptr %vex.string.node, ptr %node, i32 0, i32 1
-  store ptr %node, ptr @vex_string_head
+  %allocation_size_pointer = getelementptr %vex.string.node, ptr %node, i32 0, i32 1
+  store i64 %allocation_size, ptr %allocation_size_pointer
+  %data = getelementptr %vex.string.node, ptr %node, i32 0, i32 2
+  store ptr %node, ptr %string_head_pointer
   call void @llvm.memcpy.p0.p0.i64(ptr %data, ptr %left_data, i64 %left_length, i1 false)
   %right_destination = getelementptr i8, ptr %data, i64 %left_length
   call void @llvm.memcpy.p0.p0.i64(ptr %right_destination, ptr %right_data, i64 %right_length, i1 false)
@@ -425,7 +503,7 @@ trap:
   unreachable
 }
 
-define internal { ptr, i64 } @vex_string_join(ptr %parts) {
+define internal { ptr, i64 } @vex_string_join(ptr %state, ptr %parts) {
 entry:
   %size_ptr = getelementptr inbounds %vex.array, ptr %parts, i32 0, i32 3
   %element_size = load i64, ptr %size_ptr
@@ -482,15 +560,18 @@ check_payload:
   %size_overflow = or i1 %payload_overflow, %allocation_overflow
   br i1 %size_overflow, label %trap, label %allocate
 allocate:
-  %node = call ptr @malloc(i64 %allocation_size)
+  %node = call ptr @vex_runtime_allocate(ptr %state, i64 %allocation_size, i64 8)
   %allocation_failed = icmp eq ptr %node, null
   br i1 %allocation_failed, label %trap, label %register_allocation
 register_allocation:
   %next_pointer = getelementptr %vex.string.node, ptr %node, i32 0, i32 0
-  %old_head = load ptr, ptr @vex_string_head
+  %string_head_pointer = getelementptr inbounds %vex.runtime, ptr %state, i32 0, i32 2
+  %old_head = load ptr, ptr %string_head_pointer
   store ptr %old_head, ptr %next_pointer
-  %output_data = getelementptr %vex.string.node, ptr %node, i32 0, i32 1
-  store ptr %node, ptr @vex_string_head
+  %allocation_size_pointer = getelementptr %vex.string.node, ptr %node, i32 0, i32 1
+  store i64 %allocation_size, ptr %allocation_size_pointer
+  %output_data = getelementptr %vex.string.node, ptr %node, i32 0, i32 2
+  store ptr %node, ptr %string_head_pointer
   %copy_index_slot = alloca i64, align 8
   %output_offset_slot = alloca i64, align 8
   store i64 0, ptr %copy_index_slot
@@ -531,18 +612,21 @@ trap:
   unreachable
 }
 
-define internal void @vex_string_cleanup() {
+define internal void @vex_string_cleanup(ptr %state) {
 entry:
+  %string_head_pointer = getelementptr inbounds %vex.runtime, ptr %state, i32 0, i32 2
   br label %loop
 loop:
-  %node = load ptr, ptr @vex_string_head
+  %node = load ptr, ptr %string_head_pointer
   %finished = icmp eq ptr %node, null
   br i1 %finished, label %done, label %release
 release:
   %next_pointer = getelementptr %vex.string.node, ptr %node, i32 0, i32 0
   %next = load ptr, ptr %next_pointer
-  store ptr %next, ptr @vex_string_head
-  call void @free(ptr %node)
+  store ptr %next, ptr %string_head_pointer
+  %allocation_size_pointer = getelementptr %vex.string.node, ptr %node, i32 0, i32 1
+  %allocation_size = load i64, ptr %allocation_size_pointer
+  call void @vex_runtime_deallocate(ptr %state, ptr %node, i64 %allocation_size, i64 8)
   br label %loop
 done:
   ret void
@@ -704,14 +788,14 @@ entry:
 
     void emit_array_runtime_helpers() {
         output_ << R"IR(
-define internal ptr @vex_array_new(i64 %element_size) {
+define internal ptr @vex_array_new(ptr %state, i64 %element_size, i64 %element_alignment) {
 entry:
   %invalid = icmp eq i64 %element_size, 0
   br i1 %invalid, label %trap, label %allocate
 allocate:
   %header_end = getelementptr %vex.array, ptr null, i32 1
   %header_size = ptrtoint ptr %header_end to i64
-  %array = call ptr @malloc(i64 %header_size)
+  %array = call ptr @vex_runtime_allocate(ptr %state, i64 %header_size, i64 8)
   %failed = icmp eq ptr %array, null
   br i1 %failed, label %trap, label %initialize
 initialize:
@@ -719,14 +803,17 @@ initialize:
   %length_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 1
   %capacity_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 2
   %size_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 3
-  %next_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 4
+  %alignment_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 4
+  %next_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 5
   store ptr null, ptr %data_ptr
   store i64 0, ptr %length_ptr
   store i64 0, ptr %capacity_ptr
   store i64 %element_size, ptr %size_ptr
-  %head = load ptr, ptr @vex_array_head
+  store i64 %element_alignment, ptr %alignment_ptr
+  %array_head_pointer = getelementptr inbounds %vex.runtime, ptr %state, i32 0, i32 1
+  %head = load ptr, ptr %array_head_pointer
   store ptr %head, ptr %next_ptr
-  store ptr %array, ptr @vex_array_head
+  store ptr %array, ptr %array_head_pointer
   ret ptr %array
 trap:
   call void @llvm.trap()
@@ -755,7 +842,7 @@ trap:
   unreachable
 }
 
-define internal void @vex_array_reserve(ptr %array, i64 %requested, i64 %element_size) {
+define internal void @vex_array_reserve(ptr %state, ptr %array, i64 %requested, i64 %element_size) {
 entry:
   %size_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 3
   %actual_size = load i64, ptr %size_ptr
@@ -777,7 +864,10 @@ check_size:
 allocate:
   %data_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 0
   %old_data = load ptr, ptr %data_ptr
-  %new_data = call ptr @realloc(ptr %old_data, i64 %byte_count)
+  %old_bytes = mul i64 %capacity, %element_size
+  %alignment_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 4
+  %element_alignment = load i64, ptr %alignment_ptr
+  %new_data = call ptr @vex_runtime_resize(ptr %state, ptr %old_data, i64 %old_bytes, i64 %byte_count, i64 %element_alignment)
   %allocation_failed = icmp eq ptr %new_data, null
   br i1 %allocation_failed, label %trap, label %update
 update:
@@ -815,7 +905,7 @@ trap:
   unreachable
 }
 
-define internal void @vex_array_push(ptr %array, ptr %value, i64 %element_size) {
+define internal void @vex_array_push(ptr %state, ptr %array, ptr %value, i64 %element_size) {
 entry:
   %size_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 3
   %actual_size = load i64, ptr %size_ptr
@@ -847,7 +937,10 @@ grow:
   br i1 %size_overflow, label %trap, label %reallocate
 reallocate:
   %old_data = load ptr, ptr %data_ptr
-  %new_data = call ptr @realloc(ptr %old_data, i64 %byte_count)
+  %old_bytes = mul i64 %capacity, %element_size
+  %alignment_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 4
+  %element_alignment = load i64, ptr %alignment_ptr
+  %new_data = call ptr @vex_runtime_resize(ptr %state, ptr %old_data, i64 %old_bytes, i64 %byte_count, i64 %element_alignment)
   %allocation_failed = icmp eq ptr %new_data, null
   br i1 %allocation_failed, label %trap, label %capacity_ready
 capacity_ready:
@@ -883,9 +976,10 @@ trap:
   unreachable
 }
 
-define internal void @vex_array_cleanup() {
+define internal void @vex_array_cleanup(ptr %state) {
 entry:
-  %head = load ptr, ptr @vex_array_head
+  %array_head_pointer = getelementptr inbounds %vex.runtime, ptr %state, i32 0, i32 1
+  %head = load ptr, ptr %array_head_pointer
   br label %loop
 loop:
   %current = phi ptr [ %head, %entry ], [ %next, %body ]
@@ -893,18 +987,27 @@ loop:
   br i1 %finished, label %done, label %body
 body:
   %data_ptr = getelementptr inbounds %vex.array, ptr %current, i32 0, i32 0
-  %next_ptr = getelementptr inbounds %vex.array, ptr %current, i32 0, i32 4
+  %capacity_ptr = getelementptr inbounds %vex.array, ptr %current, i32 0, i32 2
+  %size_ptr = getelementptr inbounds %vex.array, ptr %current, i32 0, i32 3
+  %alignment_ptr = getelementptr inbounds %vex.array, ptr %current, i32 0, i32 4
+  %next_ptr = getelementptr inbounds %vex.array, ptr %current, i32 0, i32 5
   %data = load ptr, ptr %data_ptr
+  %capacity = load i64, ptr %capacity_ptr
+  %element_size = load i64, ptr %size_ptr
+  %element_alignment = load i64, ptr %alignment_ptr
+  %old_bytes = mul i64 %capacity, %element_size
   %next = load ptr, ptr %next_ptr
-  call void @free(ptr %data)
-  call void @free(ptr %current)
+  %header_end = getelementptr %vex.array, ptr null, i32 1
+  %header_size = ptrtoint ptr %header_end to i64
+  call void @vex_runtime_deallocate(ptr %state, ptr %data, i64 %old_bytes, i64 %element_alignment)
+  call void @vex_runtime_deallocate(ptr %state, ptr %current, i64 %header_size, i64 8)
   br label %loop
 done:
-  store ptr null, ptr @vex_array_head
+  store ptr null, ptr %array_head_pointer
   ret void
 }
 
-define internal ptr @vex_byte_slice(ptr %source, i64 %start, i64 %count) {
+define internal ptr @vex_byte_slice(ptr %state, ptr %source, i64 %start, i64 %count) {
 entry:
   %source_size_ptr = getelementptr inbounds %vex.array, ptr %source, i32 0, i32 3
   %source_size = load i64, ptr %source_size_ptr
@@ -924,11 +1027,11 @@ check_count:
   %count_valid = icmp ule i64 %count, %remaining
   br i1 %count_valid, label %allocate, label %trap
 allocate:
-  %result = call ptr @vex_array_new(i64 1)
+  %result = call ptr @vex_array_new(ptr %state, i64 1, i64 1)
   %empty = icmp eq i64 %count, 0
   br i1 %empty, label %return_result, label %copy
 copy:
-  call void @vex_array_reserve(ptr %result, i64 %count, i64 1)
+  call void @vex_array_reserve(ptr %state, ptr %result, i64 %count, i64 1)
   %source_data_ptr = getelementptr inbounds %vex.array, ptr %source, i32 0, i32 0
   %source_data = load ptr, ptr %source_data_ptr
   %source_start = getelementptr inbounds i8, ptr %source_data, i64 %start
@@ -1042,7 +1145,7 @@ trap:
   unreachable
 }
 
-define internal i64 @vex_file_read({ ptr, i64 } %path, ptr %array) {
+define internal i64 @vex_file_read(ptr %state, { ptr, i64 } %path, ptr %array) {
 entry:
   %path_data = extractvalue { ptr, i64 } %path, 0
   %path_length = extractvalue { ptr, i64 } %path, 1
@@ -1088,7 +1191,7 @@ choose_capacity:
   %target_capacity = select i1 %already_enough, i64 %capacity, i64 %growth_capacity
   br label %reserve
 reserve:
-  call void @vex_array_reserve(ptr %array, i64 %target_capacity, i64 1)
+  call void @vex_array_reserve(ptr %state, ptr %array, i64 %target_capacity, i64 1)
   %data_ptr = getelementptr inbounds %vex.array, ptr %array, i32 0, i32 0
   %data = load ptr, ptr %data_ptr
   %destination = getelementptr inbounds i8, ptr %data, i64 %current_length
@@ -1249,10 +1352,9 @@ trap:
         current_function_ = &function;
         index_values(function);
         output_ << "define internal " << llvm_return_type(function) << ' '
-                << function_symbol(function.name) << '(';
+                << function_symbol(function.name) << "(ptr %vex_state";
         for (std::size_t index = 0; index < function.parameters.size(); ++index) {
-            if (index != 0) output_ << ", ";
-            output_ << llvm_type(function.parameters[index].value)
+            output_ << ", " << llvm_type(function.parameters[index].value)
                     << " %arg_" << index;
         }
         output_ << ") {\nentry:\n";
@@ -1735,7 +1837,7 @@ trap:
         case IROp::StringConcat: {
             const std::string result = next_temp();
             output_ << "  " << result
-                    << " = call { ptr, i64 } @vex_string_concat({ ptr, i64 } "
+                    << " = call { ptr, i64 } @vex_string_concat(ptr %vex_state, { ptr, i64 } "
                     << operands[0] << ", { ptr, i64 } " << operands[1] << ")\n";
             store_result(instruction, result);
             return;
@@ -1903,13 +2005,12 @@ trap:
             if (instruction.result) {
                 output_ << "  " << result << " = call "
                         << llvm_type(*instruction.result) << ' '
-                        << function_symbol(instruction.callee) << '(';
+                        << function_symbol(instruction.callee) << "(ptr %vex_state";
             } else {
-                output_ << "  call void " << function_symbol(instruction.callee) << '(';
+                output_ << "  call void " << function_symbol(instruction.callee) << "(ptr %vex_state";
             }
             for (std::size_t index = 0; index < operands.size(); ++index) {
-                if (index != 0) output_ << ", ";
-                output_ << llvm_type(value_types_.at(instruction.operands[index]))
+                output_ << ", " << llvm_type(value_types_.at(instruction.operands[index]))
                         << ' ' << operands[index];
             }
             output_ << ")\n";
@@ -2071,11 +2172,18 @@ trap:
             const IRValue element = array_element_value(array);
             if (array.array_length == 0) {
                 const std::string element_size = emit_type_size(element);
+                std::string alignment_error;
+                const auto element_layout = target_layout_.layout_of(element, module_, &alignment_error);
+                if (!element_layout) {
+                    report("LLVM014", "cannot compute dynamic array element alignment: " + alignment_error,
+                           instruction.span);
+                    return;
+                }
                 const std::string dynamic_array = next_temp();
-                output_ << "  " << dynamic_array << " = call ptr @vex_array_new(i64 "
-                        << element_size << ")\n";
+                output_ << "  " << dynamic_array << " = call ptr @vex_array_new(ptr %vex_state, i64 "
+                        << element_size << ", i64 " << element_layout->alignment << ")\n";
                 for (const IRValueId operand_id : instruction.operands) {
-                    output_ << "  call void @vex_array_push(ptr " << dynamic_array
+                    output_ << "  call void @vex_array_push(ptr %vex_state, ptr " << dynamic_array
                             << ", ptr " << value_slot(operand_id) << ", i64 "
                             << element_size << ")\n";
                 }
@@ -2169,7 +2277,7 @@ trap:
         }
         case IROp::StringJoin: {
             const std::string result = next_temp();
-            output_ << "  " << result << " = call { ptr, i64 } @vex_string_join(ptr "
+            output_ << "  " << result << " = call { ptr, i64 } @vex_string_join(ptr %vex_state, ptr "
                     << operands[0] << ")\n";
             store_result(instruction, result);
             return;
@@ -2188,13 +2296,13 @@ trap:
             const IRValue& array = value_types_.at(instruction.operands[0]);
             const IRValue element = array_element_value(array);
             const std::string element_size = emit_type_size(element);
-            output_ << "  call void @vex_array_reserve(ptr " << operands[0]
+            output_ << "  call void @vex_array_reserve(ptr %vex_state, ptr " << operands[0]
                     << ", i64 " << operands[1] << ", i64 " << element_size << ")\n";
             return;
         }
         case IROp::ByteSlice: {
             const std::string result = next_temp();
-            output_ << "  " << result << " = call ptr @vex_byte_slice(ptr "
+            output_ << "  " << result << " = call ptr @vex_byte_slice(ptr %vex_state, ptr "
                     << operands[0] << ", i64 " << operands[1] << ", i64 "
                     << operands[2] << ")\n";
             store_result(instruction, result);
@@ -2222,7 +2330,8 @@ trap:
             const std::string result = next_temp();
             output_ << "  " << result << " = call i64 @"
                     << (instruction.op == IROp::FileRead ? "vex_file_read" : "vex_file_write")
-                    << "({ ptr, i64 } " << operands[0] << ", ptr " << operands[1] << ")\n";
+                    << (instruction.op == IROp::FileRead ? "(ptr %vex_state, { ptr, i64 } " : "({ ptr, i64 } ")
+                    << operands[0] << ", ptr " << operands[1] << ")\n";
             store_result(instruction, result);
             return;
         }
@@ -2230,7 +2339,7 @@ trap:
             const IRValue& array = value_types_.at(instruction.operands[0]);
             const IRValue element = array_element_value(array);
             const std::string element_size = emit_type_size(element);
-            output_ << "  call void @vex_array_push(ptr " << operands[0]
+            output_ << "  call void @vex_array_push(ptr %vex_state, ptr " << operands[0]
                     << ", ptr " << value_slot(instruction.operands[1])
                     << ", i64 " << element_size << ")\n";
             return;
@@ -2303,32 +2412,67 @@ trap:
         if (!entry_) return;
         const bool standalone =
             options_.output_mode == BackendOutputMode::StandaloneExecutable;
-        output_ << "define i32 @" << (standalone ? "main" : "vex_run")
-                << "() {\nentry:\n";
+        output_ << "define i32 @vex_run_with_allocator(ptr %allocator) {\nentry:\n"
+                << "  %allocator_is_null = icmp eq ptr %allocator, null\n"
+                << "  br i1 %allocator_is_null, label %null_allocator, label %initialize\n"
+                << "null_allocator:\n"
+                << "  call void @llvm.trap()\n"
+                << "  unreachable\n"
+                << "initialize:\n"
+                << "  %state = alloca %vex.runtime, align 8\n"
+                << "  %allocator_value = load %vex.allocator, ptr %allocator, align 8\n"
+                << "  %allocator_slot = getelementptr inbounds %vex.runtime, ptr %state, i32 0, i32 0\n"
+                << "  store %vex.allocator %allocator_value, ptr %allocator_slot, align 8\n"
+                << "  %arrays_slot = getelementptr inbounds %vex.runtime, ptr %state, i32 0, i32 1\n"
+                << "  %strings_slot = getelementptr inbounds %vex.runtime, ptr %state, i32 0, i32 2\n"
+                << "  store ptr null, ptr %arrays_slot\n"
+                << "  store ptr null, ptr %strings_slot\n"
+                << "  %alloc_callback_slot = getelementptr inbounds %vex.allocator, ptr %allocator, i32 0, i32 1\n"
+                << "  %resize_callback_slot = getelementptr inbounds %vex.allocator, ptr %allocator, i32 0, i32 2\n"
+                << "  %free_callback_slot = getelementptr inbounds %vex.allocator, ptr %allocator, i32 0, i32 3\n"
+                << "  %alloc_callback = load ptr, ptr %alloc_callback_slot\n"
+                << "  %resize_callback = load ptr, ptr %resize_callback_slot\n"
+                << "  %free_callback = load ptr, ptr %free_callback_slot\n"
+                << "  %alloc_missing = icmp eq ptr %alloc_callback, null\n"
+                << "  %resize_missing = icmp eq ptr %resize_callback, null\n"
+                << "  %free_missing = icmp eq ptr %free_callback, null\n"
+                << "  %bad_alloc_pair = or i1 %alloc_missing, %resize_missing\n"
+                << "  %bad_callbacks = or i1 %bad_alloc_pair, %free_missing\n"
+                << "  br i1 %bad_callbacks, label %invalid_allocator, label %run_entry\n"
+                << "invalid_allocator:\n"
+                << "  call void @llvm.trap()\n"
+                << "  unreachable\n"
+                << "run_entry:\n";
         if (entry_->return_type == IRType::Void) {
-            output_ << "  call void " << function_symbol(entry_->name) << "()\n"
-                    << "  call void @vex_array_cleanup()\n"
-                    << "  call void @vex_string_cleanup()\n"
+            output_ << "  call void " << function_symbol(entry_->name) << "(ptr %state)\n"
+                    << "  call void @vex_array_cleanup(ptr %state)\n"
+                    << "  call void @vex_string_cleanup(ptr %state)\n"
                     << "  ret i32 0\n";
         } else {
             output_ << "  %vex_status = call i64 "
-                    << function_symbol(entry_->name) << "()\n"
+                    << function_symbol(entry_->name) << "(ptr %state)\n"
                     << "  %vex_underflow = icmp slt i64 %vex_status, 0\n"
                     << "  %vex_overflow = icmp sgt i64 %vex_status, 255\n"
                     << "  %vex_invalid = or i1 %vex_underflow, %vex_overflow\n"
                     << "  br i1 %vex_invalid, label %vex_invalid_exit, label %vex_valid_exit\n"
                     << "vex_invalid_exit:\n"
-                    << "  call void @vex_array_cleanup()\n"
-                    << "  call void @vex_string_cleanup()\n"
+                    << "  call void @vex_array_cleanup(ptr %state)\n"
+                    << "  call void @vex_string_cleanup(ptr %state)\n"
                     << "  call void @llvm.trap()\n"
                     << "  unreachable\n"
                     << "vex_valid_exit:\n"
-                    << "  call void @vex_array_cleanup()\n"
-                    << "  call void @vex_string_cleanup()\n"
+                    << "  call void @vex_array_cleanup(ptr %state)\n"
+                    << "  call void @vex_string_cleanup(ptr %state)\n"
                     << "  %vex_exit_code = trunc i64 %vex_status to i32\n"
                     << "  ret i32 %vex_exit_code\n";
         }
         output_ << "}\n";
+        if (standalone) {
+            output_ << "define i32 @main() {\nentry:\n"
+                    << "  %status = call i32 @vex_run_with_allocator(ptr @vex_default_allocator)\n"
+                    << "  ret i32 %status\n"
+                    << "}\n";
+        }
     }
 
     const IRModule& module_;

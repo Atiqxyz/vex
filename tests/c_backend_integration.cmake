@@ -437,6 +437,7 @@ endif()
 
 # Callable output is linked with a harness that invokes one generated VEX
 # program twice in the same process. Each call must finish normal cleanup.
+file(WRITE "${WORK_DIR}/vex_allocator_input.dat" "DATA")
 set(callable_source "${CMAKE_CURRENT_LIST_DIR}/fixtures/callable_runtime.vex")
 set(callable_harness "${CMAKE_CURRENT_LIST_DIR}/callable_runtime_harness.c")
 set(callable_c "${WORK_DIR}/callable_generated.c")
@@ -483,6 +484,7 @@ if(NOT callable_compile_result EQUAL 0)
 endif()
 execute_process(
     COMMAND "${callable_executable}"
+    WORKING_DIRECTORY "${WORK_DIR}"
     RESULT_VARIABLE callable_run_result
     OUTPUT_VARIABLE callable_run_output
     ERROR_VARIABLE callable_run_error
@@ -495,3 +497,34 @@ set(callable_expected "11\ncallable\n11\ncallable\n")
 if(NOT "${callable_run_output}" STREQUAL "${callable_expected}")
     message(FATAL_ERROR "C callable harness output mismatch. Expected:${callable_expected}Actual:${callable_run_output}")
 endif()
+
+execute_process(
+    COMMAND "${callable_executable}" --count
+    WORKING_DIRECTORY "${WORK_DIR}"
+    RESULT_VARIABLE allocator_count_result
+    OUTPUT_VARIABLE allocator_count_output
+    ERROR_VARIABLE allocator_count_error
+)
+if(NOT allocator_count_result EQUAL 0)
+    message(FATAL_ERROR "C callable allocator count failed: ${allocator_count_output}${allocator_count_error}")
+endif()
+string(REGEX MATCH "ALLOCATOR_CALLS=([0-9]+)" allocator_count_match "${allocator_count_output}")
+if(NOT allocator_count_match)
+    message(FATAL_ERROR "C callable allocator count was not reported: ${allocator_count_output}")
+endif()
+set(allocator_call_count "${CMAKE_MATCH_1}")
+if(allocator_call_count LESS 1)
+    message(FATAL_ERROR "C callable fixture did not exercise its allocator")
+endif()
+foreach(allocator_failure RANGE 1 ${allocator_call_count})
+    execute_process(
+        COMMAND "${callable_executable}" "${allocator_failure}"
+        WORKING_DIRECTORY "${WORK_DIR}"
+        RESULT_VARIABLE allocator_failure_result
+        OUTPUT_VARIABLE allocator_failure_output
+        ERROR_VARIABLE allocator_failure_error
+    )
+    if(allocator_failure_result EQUAL 86)
+        message(FATAL_ERROR "C allocator failure injection ${allocator_failure} was not reached")
+    endif()
+endforeach()

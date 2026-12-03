@@ -1,33 +1,16 @@
-# Internal allocator test seam design
+# Internal allocator test seam
 
-**Status:** the internal callable-output prerequisite is implemented and tested in both backends. The per-execution allocator context and deterministic allocation-failure seam remain design-only; no allocator callbacks or runtime-context ABI have been added.
+**Status: implemented on `dev`.** Generated C and LLVM now share one per-execution allocator contract. The generated entry point accepts an allocator record, every generated VEX function receives a hidden runtime-state pointer, and both backends use the same callbacks for array and string runtime allocations. The callable integration harness injects failure at every allocation/reallocation call and checks normal-return cleanup.
 
-## Goal and non-goals
+## Scope
 
-Provide deterministic native tests for allocation failure in both generated backends without environment-variable behavior, a mutable test counter in production output, or separate allocator semantics in C and LLVM.
+This remains an internal generated-runtime/test boundary, not a VEX source-level allocator API. It does not decide ownership, borrowing, collection destruction, allocator selection from VEX source, or recoverable out-of-memory errors. A null allocation result still traps immediately; lexical scopes are not unwound on traps.
 
-This is not a VEX source-level allocator API. It does not decide ownership, borrowing, collection destruction, allocator selection, or recoverable out-of-memory errors. Current allocation failure remains a process trap.
+## Runtime allocator record
 
-## Current allocation inventory
+The generated C ABI uses the following record:
 
-| Runtime operation | Current C path | Current LLVM path |
-|---|---|---|
-| Dynamic-array header | `calloc` in `vex_array_new` | `malloc` in `vex_array_new`, followed by explicit field stores |
-| Dynamic-array element buffer | `realloc` in reserve and push growth | `realloc` in reserve and push growth |
-| `byte_slice` | Creates a header and reserves a byte buffer through array helpers | Same helper path |
-| `read_file` | Grows the destination through array reserve | Same helper path |
-| String concatenation | `malloc` for one tracking node plus payload | `malloc` for one tracking node plus payload |
-| `join(string[])` | `malloc` for one tracking node plus payload | `malloc` for one tracking node plus payload |
-| Cleanup | `free` for array buffers, headers, and string nodes | `free` for array buffers, headers, and string nodes |
-| Fixed arrays / fixed nested aggregates | Inline C values / stack objects | Inline LLVM aggregates / guarded stack slots |
-
-File handles use the host file API and are closed by the file operations; they are not VEX allocator objects. No other runtime heap-allocation class was found in the audited C and LLVM backend sources.
-
-## Selected boundary: per-execution runtime context
-
-Use one internal allocator record with an opaque context pointer and callbacks that preserve the size/alignment contract already recorded in `low-level-foundations.md`:
-
-~~~c
+```c
 typedef struct vex_allocator {
     void *context;
     void *(*allocate)(void *context, size_t size, size_t alignment);
@@ -36,68 +19,54 @@ typedef struct vex_allocator {
     void (*deallocate)(void *context, void *pointer, size_t size,
                        size_t alignment);
 } vex_allocator;
-~~~
+```
 
-The generated runtime state contains a copy of that allocator record plus the current dynamic-array-header and string-allocation registry heads. The existing mutable registry heads should move into this per-execution state; adding a callback table while retaining process-global registries would leave the test seam needlessly global and would prevent independent runtime instances.
+The LLVM backend represents the same four pointer-sized fields in the same order. Sizes and alignments are passed as 64-bit values in LLVM IR on the supported 64-bit targets.
 
-Each dynamic-array header must retain its element size and required element alignment so later growth uses the same allocation contract. Each string-allocation node must retain its total allocation size for matching deallocation. The C backend must explicitly initialize every array-header field after allocation so it no longer depends on `calloc` while LLVM initializes fields individually.
+## Per-execution runtime state
 
-Every generated VEX function receives a hidden runtime-state pointer as its first backend parameter. Allocation-bearing helpers receive the same pointer. This is a generated-code ABI detail: the VEX parser, semantic type system, source function signatures, and typed IR do not gain an allocator value. The C and LLVM emitters must use the same field order and callback calling convention.
+Each call to `vex_run_with_allocator(const vex_allocator *)` copies the allocator record into a fresh runtime state. That state also owns the active dynamic-array and string-allocation registry heads. The ordinary native `main` wrapper uses the default host adapter around `malloc`, `realloc`, and `free`; callable output exposes the allocator-taking entry for tests and embedding experiments.
 
-An internal entry such as `vex_run_with_allocator(vex_allocator *)` initializes one runtime state, calls the VEX entry function, and performs the existing normal-return cleanup. The ordinary native `main` adapter constructs the default callbacks around host `malloc`, `realloc`, and `free`, then calls that entry. The entry is a test/embedding seam for generated code, not a stable public ABI or a user-visible language feature.
+A hidden runtime-state pointer is passed first to every generated VEX function and to allocation-bearing helpers. Source function signatures, semantic types, parser syntax, and typed IR are unchanged. This removes process-global mutable allocation registries and allows multiple invocations to hold independent runtime states.
+
+Dynamic-array headers retain element size and element alignment. Buffer growth calls `resize` with old and new byte counts and the recorded alignment. String allocation nodes retain their total allocation size so cleanup can call `deallocate` with the same size and alignment used at allocation. The C runtime explicitly initializes all array-header fields instead of depending on `calloc`.
 
 ## Callback contract
 
-- `allocate(context, size, alignment)` returns a suitably aligned block or null. Runtime callers request non-zero sizes and target-derived alignments.
-- `resize(context, pointer, old_size, new_size, alignment)` preserves the original allocation and alignment on failure; a null input behaves like allocation. Runtime callers request non-zero new sizes.
-- `deallocate(context, pointer, size, alignment)` releases through the same allocator instance using the size/alignment associated with the allocation; null is accepted.
-- Existing checked multiplication and addition must run before callbacks. No capacity, length, header pointer, or registry link is updated until allocation succeeds.
-- A null allocation result keeps the current immediate-trap behavior. The runtime does not attempt lexical cleanup or recover from OOM.
-- The default host adapter may use `malloc`/`realloc`/`free` only while requested alignments fit `max_align_t`; generated backends should assert that all currently supported runtime allocation alignments fit that bound. Over-aligned user types require a later allocator design.
+- Allocation requests have non-zero size and non-zero required alignment. `allocate` returns an aligned block or null.
+- `resize` receives the original pointer, old size, new size, and required alignment. On failure it must preserve the old allocation, matching `realloc`-style failure behavior. A null input behaves like allocation.
+- `deallocate` receives the same allocator context, pointer, size, and alignment associated with that allocation. Null pointers are accepted and ignored by the generated runtime.
+- Existing arithmetic/overflow checks run before callbacks. Runtime metadata is updated only after a successful allocation/reallocation.
+- A null result traps immediately in both backends. No recovery or lexical cleanup is promised.
+- The default C adapter rejects alignments greater than `_Alignof(max_align_t)`. Current runtime allocations use ordinary target-derived alignments. Over-aligned user types require a future allocator design.
 
-## Deterministic test harness
+## Deterministic integration coverage
 
-Use one C harness ABI for both generated backends. The harness owns a stack-local state object containing a failure index, allocation-call count, and live-block bookkeeping. Its callbacks consult the context pointer; no production global or environment variable is involved.
+The same C harness ABI is linked with generated C and generated LLVM output. Its callback context is stack-owned and records callback count, one failure index, and live-block count. It tests a successful invocation twice in one process, confirms all tracked blocks are released after each return, obtains the allocation-call count, then runs separate processes that fail each callback index in turn.
 
-Run separate processes with failure injected at each allocation point:
+The shared VEX fixture exercises:
+1. Dynamic-array header allocation.
+2. Explicit initial reserve.
+3. `push`-triggered growth reallocation.
+4. Byte-array allocation and `byte_slice` header/buffer creation.
+5. `read_file` buffer growth.
+6. String concatenation.
+7. Non-empty `join(string[])` allocation.
 
-1. Dynamic-array header creation.
-2. Initial element-buffer allocation.
-3. `push` growth reallocation.
-4. Explicit `reserve` reallocation.
-5. `byte_slice` header and buffer allocations.
-6. `read_file` destination-buffer growth.
-7. String concatenation.
-8. Non-empty `join(string[])`.
+The C and LLVM integration scripts each require that every reported allocation/reallocation index is reached and fails the process rather than returning through the fixture. A normal run must produce the same output in both backends and leave zero live blocks. These checks verify the callback boundary and cleanup accounting; they do not establish recoverable OOM, reference counting, scope-exit destruction, or a stable public embedding ABI.
 
-Each injected failure should produce a non-zero process result in both C and LLVM. A successful control run should complete normal registry cleanup and leave the harness's live-block count at zero. Reallocation tests must use a callback that preserves the old block when it returns null, matching the host `realloc` contract.
+## Allocation inventory and non-goals
 
-The same VEX fixture and callback ABI should drive both backends. Backend-specific code is limited to how the hidden runtime context is represented and passed; allocation ordering, failure semantics, and cleanup accounting must match.
+| Runtime operation | Allocator callback |
+|---|---|
+| Dynamic-array header | `allocate` |
+| Dynamic-array element buffer reserve/growth | `resize` |
+| `byte_slice` | Delegates to array header allocation and buffer reserve |
+| `read_file` | Delegates buffer growth to array reserve |
+| String concatenation | `allocate` |
+| `join(string[])` | `allocate` |
+| Normal-return cleanup | `deallocate` |
 
-## Alternatives rejected
+File handles remain managed by the host file API, not this allocator. Fixed arrays and fixed nested aggregates remain inline/stack values. Allocations remain live until normal entry return; popping, overwriting, leaving a block, or losing the last source alias does not release them.
 
-- Environment variables: make program behavior depend on ambient process state and can leak into ordinary builds.
-- A mutable fail-after counter in generated production code: adds hidden global state and complicates reentrancy.
-- Linker wrapping or weak-symbol overrides: platform support and symbol semantics differ across the preserved Windows/macOS/Linux matrix.
-- Separate C-only and LLVM-only test hooks: would not establish one backend-neutral contract.
-- A user-visible allocator API now: premature before ownership, lifetime, and allocator identity semantics are designed.
-
-An explicit context pointer is a familiar systems-programming pattern, but VEX should keep this internal boundary smaller than any reference language's public allocator model.
-
-## Implementation boundary
-
-The next implementation patch should update both emitters together, thread the runtime context through generated function signatures/calls and allocation-bearing helpers, move mutable allocation registries into the runtime state, preserve size/alignment through array growth and string cleanup, add the shared harness and C/LLVM failure cases, and then update the runtime audit. It should not change VEX source syntax, the program-lifetime allocation policy, trap semantics, or the four-platform CI matrix.
-
-
-## Implemented prerequisite: callable backend output
-
-The shared backend API now accepts an internal `BackendOptions` value with two output modes:
-
-- `StandaloneExecutable` (default) retains the existing `main` wrapper.
-- `Callable` emits an externally linkable `vex_run()` wrapper and omits the process `main`.
-
-The CLI exposes this only on the code-emission commands as `emit-c --callable` and `emit-llvm --callable`. It is an internal integration/embedding seam, not VEX source syntax and not a stable public ABI.
-
-Both backend integration suites compile the generated output together with the same C harness. The harness calls `vex_run()` twice in one process and checks the same output on each invocation. This verifies that the existing normal-return cleanup resets both registries sufficiently for repeated calls. It does **not** establish per-execution allocator isolation: the current registries are still process-global, and no allocation-failure callback can be injected yet.
-
-The next runtime-context patch should preserve the callable mode and replace the temporary zero-argument `vex_run()` ABI with the designed `vex_run_with_allocator(vex_allocator *)` entry, while threading one runtime-state pointer through all generated functions and helpers.
+This implementation is narrower than a public VEX allocator feature. A future design still needs to address allocator selection in source, ownership and borrowing, explicit deallocation, lifetime/resource cleanup, and over-aligned types. Do not infer those features from this test seam.

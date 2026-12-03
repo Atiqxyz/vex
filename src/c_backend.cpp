@@ -298,14 +298,25 @@ private:
             << "    size_t length;\n"
             << "    size_t capacity;\n"
             << "    size_t element_size;\n"
+            << "    size_t element_alignment;\n"
             << "    struct vex_array *next;\n"
             << "} vex_array;\n"
             << "typedef struct vex_string_allocation {\n"
             << "    struct vex_string_allocation *next;\n"
+            << "    size_t allocation_size;\n"
             << "    unsigned char data[];\n"
             << "} vex_string_allocation;\n"
-            << "static vex_array *vex_array_head = NULL;\n"
-            << "static vex_string_allocation *vex_string_head = NULL;\n\n";
+            << "typedef struct vex_allocator {\n"
+            << "    void *context;\n"
+            << "    void *(*allocate)(void *, size_t, size_t);\n"
+            << "    void *(*resize)(void *, void *, size_t, size_t, size_t);\n"
+            << "    void (*deallocate)(void *, void *, size_t, size_t);\n"
+            << "} vex_allocator;\n"
+            << "typedef struct vex_runtime_state {\n"
+            << "    vex_allocator allocator;\n"
+            << "    vex_array *arrays;\n"
+            << "    vex_string_allocation *strings;\n"
+            << "} vex_runtime_state;\n\n";
     }
 
     void emit_array_typedef(const IRValue& array) {
@@ -505,6 +516,23 @@ private:
             << "    (void)fprintf(stderr, \"VEX runtime error: %s\\n\", message);\n"
             << "    exit(EXIT_FAILURE);\n"
             << "}\n\n"
+            << "static void *vex_runtime_allocate(vex_runtime_state *state, size_t size, size_t alignment) {\n"
+            << "    if (state == NULL || state->allocator.allocate == NULL) vex_runtime_trap(\"allocator is not initialized\");\n"
+            << "    void *pointer = state->allocator.allocate(state->allocator.context, size, alignment);\n"
+            << "    if (pointer == NULL) vex_runtime_trap(\"memory allocation failed\");\n"
+            << "    return pointer;\n"
+            << "}\n\n"
+            << "static void *vex_runtime_resize(vex_runtime_state *state, void *pointer, size_t old_size, size_t new_size, size_t alignment) {\n"
+            << "    if (state == NULL || state->allocator.resize == NULL) vex_runtime_trap(\"allocator is not initialized\");\n"
+            << "    void *next = state->allocator.resize(state->allocator.context, pointer, old_size, new_size, alignment);\n"
+            << "    if (next == NULL) vex_runtime_trap(\"memory reallocation failed\");\n"
+            << "    return next;\n"
+            << "}\n\n"
+            << "static void vex_runtime_deallocate(vex_runtime_state *state, void *pointer, size_t size, size_t alignment) {\n"
+            << "    if (pointer == NULL) return;\n"
+            << "    if (state == NULL || state->allocator.deallocate == NULL) vex_runtime_trap(\"allocator is not initialized\");\n"
+            << "    state->allocator.deallocate(state->allocator.context, pointer, size, alignment);\n"
+            << "}\n\n"
             << "static uint8_t vex_checked_byte(int64_t value) {\n"
             << "    if (value < 0 || value > 255)\n"
             << "        vex_runtime_trap(\"integer is outside byte range 0 through 255\");\n"
@@ -515,13 +543,16 @@ private:
             << "        vex_runtime_trap(\"array index is out of bounds\");\n"
             << "    return (size_t)index;\n"
             << "}\n\n"
-            << "static vex_array *vex_array_new(size_t element_size) {\n"
-            << "    if (element_size == 0u) vex_runtime_trap(\"invalid dynamic array element size\");\n"
-            << "    vex_array *array = (vex_array *)calloc(1u, sizeof(vex_array));\n"
-            << "    if (array == NULL) vex_runtime_trap(\"dynamic array allocation failed\");\n"
+            << "static vex_array *vex_array_new(vex_runtime_state *state, size_t element_size, size_t element_alignment) {\n"
+            << "    if (element_size == 0u || element_alignment == 0u) vex_runtime_trap(\"invalid dynamic array element layout\");\n"
+            << "    vex_array *array = (vex_array *)vex_runtime_allocate(state, sizeof(vex_array), _Alignof(vex_array));\n"
+            << "    array->data = NULL;\n"
+            << "    array->length = 0u;\n"
+            << "    array->capacity = 0u;\n"
             << "    array->element_size = element_size;\n"
-            << "    array->next = vex_array_head;\n"
-            << "    vex_array_head = array;\n"
+            << "    array->element_alignment = element_alignment;\n"
+            << "    array->next = state->arrays;\n"
+            << "    state->arrays = array;\n"
             << "    return array;\n"
             << "}\n\n"
             << "static void vex_array_check(vex_array *array, size_t element_size) {\n"
@@ -534,15 +565,16 @@ private:
             << "        vex_runtime_trap(\"dynamic array capacity exceeds int range\");\n"
             << "    return (int64_t)array->capacity;\n"
             << "}\n\n"
-            << "static void vex_array_reserve(vex_array *array, int64_t requested, size_t element_size) {\n"
+            << "static void vex_array_reserve(vex_runtime_state *state, vex_array *array, int64_t requested, size_t element_size) {\n"
             << "    vex_array_check(array, element_size);\n"
             << "    if (requested < 0) vex_runtime_trap(\"dynamic array capacity cannot be negative\");\n"
             << "    const uint64_t requested_count = (uint64_t)requested;\n"
             << "    if (requested_count <= (uint64_t)array->capacity) return;\n"
             << "    if (requested_count > (uint64_t)(SIZE_MAX / element_size))\n"
             << "        vex_runtime_trap(\"dynamic array reservation size overflow\");\n"
-            << "    void *next_data = realloc(array->data, (size_t)requested_count * element_size);\n"
-            << "    if (next_data == NULL) vex_runtime_trap(\"dynamic array reservation failed\");\n"
+            << "    const size_t old_bytes = array->capacity * element_size;\n"
+            << "    const size_t new_bytes = (size_t)requested_count * element_size;\n"
+            << "    void *next_data = vex_runtime_resize(state, array->data, old_bytes, new_bytes, array->element_alignment);\n"
             << "    array->data = next_data;\n"
             << "    array->capacity = (size_t)requested_count;\n"
             << "}\n\n"
@@ -560,7 +592,7 @@ private:
             << "static void vex_array_set(vex_array *array, int64_t index, const void *value, size_t element_size) {\n"
             << "    (void)memcpy(vex_array_get(array, index, element_size), value, element_size);\n"
             << "}\n\n"
-            << "static void vex_array_push(vex_array *array, const void *value, size_t element_size) {\n"
+            << "static void vex_array_push(vex_runtime_state *state, vex_array *array, const void *value, size_t element_size) {\n"
             << "    vex_array_check(array, element_size);\n"
             << "    if (array->length >= (size_t)INT64_MAX) vex_runtime_trap(\"dynamic array length overflow\");\n"
             << "    if (array->length == array->capacity) {\n"
@@ -571,8 +603,9 @@ private:
             << "        }\n"
             << "        if (next_capacity < array->length + 1u) next_capacity = array->length + 1u;\n"
             << "        if (next_capacity > SIZE_MAX / element_size) vex_runtime_trap(\"dynamic array allocation size overflow\");\n"
-            << "        void *next_data = realloc(array->data, next_capacity * element_size);\n"
-            << "        if (next_data == NULL) vex_runtime_trap(\"dynamic array growth failed\");\n"
+            << "        const size_t old_bytes = array->capacity * element_size;\n"
+            << "        const size_t new_bytes = next_capacity * element_size;\n"
+            << "        void *next_data = vex_runtime_resize(state, array->data, old_bytes, new_bytes, array->element_alignment);\n"
             << "        array->data = next_data;\n"
             << "        array->capacity = next_capacity;\n"
             << "    }\n"
@@ -585,14 +618,14 @@ private:
             << "    --array->length;\n"
             << "    (void)memcpy(result, (unsigned char *)array->data + array->length * element_size, element_size);\n"
             << "}\n\n"
-            << "static vex_array *vex_byte_slice(vex_array *source, int64_t start, int64_t count) {\n"
+            << "static vex_array *vex_byte_slice(vex_runtime_state *state, vex_array *source, int64_t start, int64_t count) {\n"
             << "    vex_array_check(source, 1u);\n"
             << "    if (start < 0 || count < 0 || (uint64_t)start > (uint64_t)source->length ||\n"
             << "        (uint64_t)count > (uint64_t)source->length - (uint64_t)start)\n"
             << "        vex_runtime_trap(\"byte slice is out of bounds\");\n"
-            << "    vex_array *result = vex_array_new(1u);\n"
+            << "    vex_array *result = vex_array_new(state, 1u, 1u);\n"
             << "    if (count != 0) {\n"
-            << "        vex_array_reserve(result, count, 1u);\n"
+            << "        vex_array_reserve(state, result, count, 1u);\n"
             << "        (void)memcpy(result->data, (const unsigned char *)source->data + (size_t)start, (size_t)count);\n"
             << "        result->length = (size_t)count;\n"
             << "    }\n"
@@ -630,7 +663,7 @@ private:
             << "    return path.length != 0u && path.data != NULL &&\n"
             << "        memchr(path.data, 0, path.length) == NULL;\n"
             << "}\n\n"
-            << "static int64_t vex_file_read(vex_string path, vex_array *array) {\n"
+            << "static int64_t vex_file_read(vex_runtime_state *state, vex_string path, vex_array *array) {\n"
             << "    vex_array_check(array, 1u);\n"
             << "    if (!vex_valid_file_path(path)) return -1;\n"
             << "    FILE *file = fopen((const char *)path.data, \"rb\");\n"
@@ -652,7 +685,7 @@ private:
             << "        if (next_capacity > (size_t)INT64_MAX) {\n"
             << "            array->length = original_length; (void)fclose(file); return -1;\n"
             << "        }\n"
-            << "        vex_array_reserve(array, (int64_t)next_capacity, 1u);\n"
+            << "        vex_array_reserve(state, array, (int64_t)next_capacity, 1u);\n"
             << "        unsigned char *destination = (unsigned char *)array->data + array->length;\n"
             << "        const size_t count = fread(destination, 1u, 4096u, file);\n"
             << "        array->length += count;\n"
@@ -679,12 +712,12 @@ private:
             << "    if (fclose(file) != 0) return -1;\n"
             << "    return (int64_t)array->length;\n"
             << "}\n\n"
-            << "static void vex_array_cleanup(void) {\n"
-            << "    while (vex_array_head != NULL) {\n"
-            << "        vex_array *array = vex_array_head;\n"
-            << "        vex_array_head = array->next;\n"
-            << "        free(array->data);\n"
-            << "        free(array);\n"
+            << "static void vex_array_cleanup(vex_runtime_state *state) {\n"
+            << "    while (state->arrays != NULL) {\n"
+            << "        vex_array *array = state->arrays;\n"
+            << "        state->arrays = array->next;\n"
+            << "        vex_runtime_deallocate(state, array->data, array->capacity * array->element_size, array->element_alignment);\n"
+            << "        vex_runtime_deallocate(state, array, sizeof(*array), _Alignof(vex_array));\n"
             << "    }\n"
             << "}\n\n"
             << "static int64_t vex_i64_add(int64_t left, int64_t right) {\n"
@@ -782,7 +815,7 @@ private:
             << "    const unsigned shift = (unsigned)((uint64_t)count & UINT64_C(7));\n"
             << "    return (uint8_t)(((uint16_t)value >> shift) | ((uint16_t)value << ((8u - shift) & 7u)));\n"
             << "}\n\n"
-            << "static vex_string vex_string_concat(vex_string left, vex_string right) {\n"
+            << "static vex_string vex_string_concat(vex_runtime_state *state, vex_string left, vex_string right) {\n"
             << "    if (left.length == 0u) return right;\n"
             << "    if (right.length == 0u) return left;\n"
             << "    if (left.length > SIZE_MAX - right.length)\n"
@@ -790,18 +823,19 @@ private:
             << "    const size_t length = left.length + right.length;\n"
             << "    if (length > SIZE_MAX - sizeof(vex_string_allocation) - 1u)\n"
             << "        vex_runtime_trap(\"string allocation size overflow\");\n"
+            << "    const size_t allocation_size = sizeof(vex_string_allocation) + length + 1u;\n"
             << "    vex_string_allocation *allocation = (vex_string_allocation *)\n"
-            << "        malloc(sizeof(*allocation) + length + 1u);\n"
-            << "    if (allocation == NULL) vex_runtime_trap(\"string allocation failed\");\n"
+            << "        vex_runtime_allocate(state, allocation_size, _Alignof(vex_string_allocation));\n"
+            << "    allocation->allocation_size = allocation_size;\n"
             << "    unsigned char *data = allocation->data;\n"
             << "    (void)memcpy(data, left.data, left.length);\n"
             << "    (void)memcpy(data + left.length, right.data, right.length);\n"
             << "    data[length] = 0u;\n"
-            << "    allocation->next = vex_string_head;\n"
-            << "    vex_string_head = allocation;\n"
+            << "    allocation->next = state->strings;\n"
+            << "    state->strings = allocation;\n"
             << "    return (vex_string){data, length};\n"
             << "}\n\n"
-            << "static vex_string vex_string_join(vex_array *parts) {\n"
+            << "static vex_string vex_string_join(vex_runtime_state *state, vex_array *parts) {\n"
             << "    vex_array_check(parts, sizeof(vex_string));\n"
             << "    const vex_string *items = (const vex_string *)parts->data;\n"
             << "    size_t length = 0u;\n"
@@ -813,9 +847,10 @@ private:
             << "    if (length == 0u) return (vex_string){NULL, 0u};\n"
             << "    if (length > SIZE_MAX - sizeof(vex_string_allocation) - 1u)\n"
             << "        vex_runtime_trap(\"string allocation size overflow during join\");\n"
+            << "    const size_t allocation_size = sizeof(vex_string_allocation) + length + 1u;\n"
             << "    vex_string_allocation *allocation = (vex_string_allocation *)\n"
-            << "        malloc(sizeof(*allocation) + length + 1u);\n"
-            << "    if (allocation == NULL) vex_runtime_trap(\"string join allocation failed\");\n"
+            << "        vex_runtime_allocate(state, allocation_size, _Alignof(vex_string_allocation));\n"
+            << "    allocation->allocation_size = allocation_size;\n"
             << "    unsigned char *data = allocation->data;\n"
             << "    size_t offset = 0u;\n"
             << "    for (size_t index = 0u; index < parts->length; ++index) {\n"
@@ -825,15 +860,15 @@ private:
             << "        }\n"
             << "    }\n"
             << "    data[length] = 0u;\n"
-            << "    allocation->next = vex_string_head;\n"
-            << "    vex_string_head = allocation;\n"
+            << "    allocation->next = state->strings;\n"
+            << "    state->strings = allocation;\n"
             << "    return (vex_string){data, length};\n"
             << "}\n\n"
-            << "static void vex_string_cleanup(void) {\n"
-            << "    while (vex_string_head != NULL) {\n"
-            << "        vex_string_allocation *allocation = vex_string_head;\n"
-            << "        vex_string_head = allocation->next;\n"
-            << "        free(allocation);\n"
+            << "static void vex_string_cleanup(vex_runtime_state *state) {\n"
+            << "    while (state->strings != NULL) {\n"
+            << "        vex_string_allocation *allocation = state->strings;\n"
+            << "        state->strings = allocation->next;\n"
+            << "        vex_runtime_deallocate(state, allocation, allocation->allocation_size, _Alignof(vex_string_allocation));\n"
             << "    }\n"
             << "}\n\n"
             << "static bool vex_string_equal(vex_string left, vex_string right) {\n"
@@ -868,15 +903,11 @@ private:
 
     void emit_function_signature(const IRFunction& function) {
         output_ << "static " << c_return_type(function) << ' '
-                << function_name(function.name) << '(';
-        if (function.parameters.empty()) {
-            output_ << "void";
-        } else {
-            for (std::size_t index = 0; index < function.parameters.size(); ++index) {
-                if (index != 0) output_ << ", ";
-                output_ << c_type(function.parameters[index].value) << ' '
-                        << value_name(function.parameters[index].value.id);
-            }
+                << function_name(function.name)
+                << "(vex_runtime_state *vex_state";
+        for (std::size_t index = 0; index < function.parameters.size(); ++index) {
+            output_ << ", " << c_type(function.parameters[index].value) << ' '
+                    << value_name(function.parameters[index].value.id);
         }
         output_ << ')';
     }
@@ -1149,7 +1180,7 @@ private:
             return;
         }
         case IROp::StringConcat:
-            output_ << "    " << result << " = vex_string_concat("
+            output_ << "    " << result << " = vex_string_concat(vex_state, "
                     << operand(0) << ", " << operand(1) << ");\n";
             return;
         case IROp::Add:
@@ -1276,10 +1307,9 @@ private:
         case IROp::Call:
             if (instruction.result) output_ << "    " << result << " = ";
             else output_ << "    ";
-            output_ << function_name(instruction.callee) << '(';
+            output_ << function_name(instruction.callee) << "(vex_state";
             for (std::size_t index = 0; index < instruction.operands.size(); ++index) {
-                if (index != 0) output_ << ", ";
-                output_ << operand(index);
+                output_ << ", " << operand(index);
             }
             output_ << ");\n";
             return;
@@ -1378,14 +1408,14 @@ private:
             const IRValue& array = *instruction.result;
             const IRValue element = array_element_value(array);
             if (array.array_length == 0) {
-                output_ << "    " << result << " = vex_array_new(sizeof("
-                        << c_type(element) << "));\n";
+                output_ << "    " << result << " = vex_array_new(vex_state, sizeof("
+                        << c_type(element) << "), _Alignof(" << c_type(element) << "));\n";
                 for (std::size_t index = 0; index < instruction.operands.size(); ++index) {
                     const std::string temporary = "vex_array_init_" +
                         std::to_string(array.id) + "_" + std::to_string(index);
                     output_ << "    " << c_type(element) << " " << temporary
                             << " = " << operand(index) << ";\n"
-                            << "    vex_array_push(" << result << ", &" << temporary
+                            << "    vex_array_push(vex_state, " << result << ", &" << temporary
                             << ", sizeof(" << temporary << "));\n";
                 }
             } else {
@@ -1444,7 +1474,7 @@ private:
             const auto array = value_type(function, instruction.operands[0]);
             if (!array) return;
             const IRValue element = array_element_value(*array);
-            output_ << "    vex_array_reserve(" << operand(0) << ", "
+            output_ << "    vex_array_reserve(vex_state, " << operand(0) << ", "
                     << operand(1) << ", sizeof(" << c_type(element) << "));\n";
             return;
         }
@@ -1452,10 +1482,10 @@ private:
             output_ << "    " << result << " = " << operand(0) << ".length;\n";
             return;
         case IROp::StringJoin:
-            output_ << "    " << result << " = vex_string_join(" << operand(0) << ");\n";
+            output_ << "    " << result << " = vex_string_join(vex_state, " << operand(0) << ");\n";
             return;
         case IROp::ByteSlice:
-            output_ << "    " << result << " = vex_byte_slice(" << operand(0) << ", "
+            output_ << "    " << result << " = vex_byte_slice(vex_state, " << operand(0) << ", "
                     << operand(1) << ", " << operand(2) << ");\n";
             return;
         case IROp::ByteRead:
@@ -1474,7 +1504,7 @@ private:
             return;
         }
         case IROp::FileRead:
-            output_ << "    " << result << " = vex_file_read(" << operand(0)
+            output_ << "    " << result << " = vex_file_read(vex_state, " << operand(0)
                     << ", " << operand(1) << ");\n";
             return;
         case IROp::FileWrite:
@@ -1489,7 +1519,7 @@ private:
                 std::to_string(instruction.span.begin);
             output_ << "    " << c_type(element) << " " << temporary
                     << " = " << operand(1) << ";\n"
-                    << "    vex_array_push(" << operand(0) << ", &" << temporary
+                    << "    vex_array_push(vex_state, " << operand(0) << ", &" << temporary
                     << ", sizeof(" << temporary << "));\n";
             return;
         }
@@ -1544,22 +1574,39 @@ private:
         if (!entry_) return;
         const bool standalone =
             options_.output_mode == BackendOutputMode::StandaloneExecutable;
-        output_ << (standalone ? "int main(void) {\n" : "int vex_run(void) {\n");
+        output_ << "int vex_run_with_allocator(const vex_allocator *allocator) {\n"
+                << "    if (allocator == NULL || allocator->allocate == NULL ||\n"
+                << "        allocator->resize == NULL || allocator->deallocate == NULL)\n"
+                << "        vex_runtime_trap(\"invalid allocator callbacks\");\n"
+                << "    vex_runtime_state vex_state = {*allocator, NULL, NULL};\n";
         if (entry_->return_type == IRType::Void) {
-            output_ << "    " << function_name(entry_->name) << "();\n"
-                    << "    vex_array_cleanup();\n"
-                    << "    vex_string_cleanup();\n"
+            output_ << "    " << function_name(entry_->name) << "(&vex_state);\n"
+                    << "    vex_array_cleanup(&vex_state);\n"
+                    << "    vex_string_cleanup(&vex_state);\n"
                     << "    return 0;\n";
         } else {
             output_ << "    const int64_t vex_status = "
-                    << function_name(entry_->name) << "();\n"
-                    << "    vex_array_cleanup();\n"
-                    << "    vex_string_cleanup();\n"
+                    << function_name(entry_->name) << "(&vex_state);\n"
+                    << "    vex_array_cleanup(&vex_state);\n"
+                    << "    vex_string_cleanup(&vex_state);\n"
                     << "    if (vex_status < 0 || vex_status > 255)\n"
                     << "        vex_runtime_trap(\"main returned an exit code outside 0..255\");\n"
                     << "    return (int)vex_status;\n";
         }
-        output_ << "}\n";
+        output_ << "}\n\n"
+                << "static void *vex_default_allocate(void *context, size_t size, size_t alignment) {\n"
+                << "    (void)context; if (alignment > _Alignof(max_align_t)) return NULL; return malloc(size);\n"
+                << "}\n"
+                << "static void *vex_default_resize(void *context, void *pointer, size_t old_size, size_t new_size, size_t alignment) {\n"
+                << "    (void)context; (void)old_size; if (alignment > _Alignof(max_align_t)) return NULL; return realloc(pointer, new_size);\n"
+                << "}\n"
+                << "static void vex_default_deallocate(void *context, void *pointer, size_t size, size_t alignment) {\n"
+                << "    (void)context; (void)size; (void)alignment; free(pointer);\n"
+                << "}\n"
+                << "static const vex_allocator vex_default_allocator = {NULL, vex_default_allocate, vex_default_resize, vex_default_deallocate};\n";
+        if (standalone) {
+            output_ << "int main(void) { return vex_run_with_allocator(&vex_default_allocator); }\n";
+        }
     }
 
     const IRModule& module_;

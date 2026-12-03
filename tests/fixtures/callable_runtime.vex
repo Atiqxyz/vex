@@ -1,11 +1,33 @@
 make main() -> int {
     let values: int[] = []
+    reserve(values, 2)
     push(values, 7)
     push(values, 11)
     push(values, 13)
-    say(values[1])
+
+    let bytes: byte[] = []
+    reserve(bytes, 2)
+    push(bytes, to_byte(1))
+    push(bytes, to_byte(2))
+    reserve(bytes, 4)
+    let copied = byte_slice(bytes, 0, 2)
+
+    let loaded: byte[] = []
+    let loaded_count = read_file("vex_allocator_input.dat", loaded)
 
     let combined = "call" + "able"
+    let chunks: string[] = []
+    reserve(chunks, 2)
+    push(chunks, "call")
+    push(chunks, "able")
+    let joined = join(chunks)
+
+    if length(copied) != 2 { return 1 }
+    if loaded_count != 4 { return 2 }
+    if length(loaded) != 4 { return 3 }
+    if joined != combined { return 4 }
+
+    say(values[1])
     say(combined)
     return 0
 }
