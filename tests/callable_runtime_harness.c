@@ -4,6 +4,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef union test_default_alignment {
+    long double floating;
+    void *pointer;
+    uint64_t integer;
+} test_default_alignment;
+
 struct vex_allocator {
     void *context;
     void *(*allocate)(void *context, size_t size, size_t alignment);
@@ -57,7 +63,7 @@ static test_allocation *find_empty_record(test_allocator_context *context) {
 static void *test_allocate(void *opaque, size_t size, size_t alignment) {
     test_allocator_context *context = (test_allocator_context *)opaque;
     if (size == 0u || alignment == 0u ||
-        alignment > _Alignof(max_align_t) || should_fail(context)) {
+        alignment > _Alignof(test_default_alignment) || should_fail(context)) {
         return NULL;
     }
     test_allocation *record = find_empty_record(context);
@@ -77,7 +83,7 @@ static void *test_resize(void *opaque, void *pointer, size_t old_size,
                          size_t new_size, size_t alignment) {
     test_allocator_context *context = (test_allocator_context *)opaque;
     if (new_size == 0u || alignment == 0u ||
-        alignment > _Alignof(max_align_t)) {
+        alignment > _Alignof(test_default_alignment)) {
         return NULL;
     }
 
