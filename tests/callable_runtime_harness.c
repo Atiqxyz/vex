@@ -37,7 +37,12 @@ typedef struct test_allocator_context {
 
 static int should_fail(test_allocator_context *context) {
     ++context->calls;
-    return context->fail_at != 0u && context->calls == context->fail_at;
+    if (context->fail_at != 0u && context->calls == context->fail_at) {
+        (void)fprintf(stderr, "VEX_ALLOCATOR_FAILURE_INJECTED=%zu\n", context->calls);
+        (void)fflush(stderr);
+        return 1;
+    }
+    return 0;
 }
 
 static test_allocation *find_allocation(test_allocator_context *context,
