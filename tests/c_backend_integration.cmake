@@ -524,7 +524,11 @@ foreach(allocator_failure RANGE 1 ${allocator_call_count})
         OUTPUT_VARIABLE allocator_failure_output
         ERROR_VARIABLE allocator_failure_error
     )
-    if(allocator_failure_result EQUAL 86)
-        message(FATAL_ERROR "C allocator failure injection ${allocator_failure} was not reached")
+    if(allocator_failure_result EQUAL 0)
+        message(FATAL_ERROR "C allocator failure injection ${allocator_failure} unexpectedly returned successfully")
+    endif()
+    string(FIND "${allocator_failure_error}" "VEX_ALLOCATOR_FAILURE_INJECTED=${allocator_failure}" allocator_failure_marker)
+    if(allocator_failure_marker EQUAL -1)
+        message(FATAL_ERROR "C allocator failure injection ${allocator_failure} terminated before the requested callback: ${allocator_failure_output}${allocator_failure_error}")
     endif()
 endforeach()
