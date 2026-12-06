@@ -10,7 +10,7 @@ This document distinguishes current project decisions from provisional syntax an
 ## 1. Decisions already made
 
 - **Typing:** statically typed, with type inference for local bindings when the compiler can determine a type.
-- **Memory-management direction:** hybrid. Dynamic arrays use shared heap references tracked for the lifetime of a generated program; concatenated string buffers use the same program-lifetime cleanup boundary. Nested fixed aggregate values are inline and subject to target-native 256 KiB per-object and 512 KiB per-function nested-fixed storage limits. The wider ownership, borrowing, general stack/heap, and per-scope lifetime model remains unfinished.
+- **Memory-management direction:** hybrid. Dynamic arrays use shared heap references; concatenated string buffers use tracked allocations. In generated native execution, both backends keep array/string registries in a fresh per-invocation runtime state and release them on normal entry return. The internal callable backend mode accepts allocator callbacks for native integration tests, but allocator selection is not exposed in VEX source and this is not a stable embedding ABI. Traps terminate without language-level cleanup. Nested fixed aggregate values are inline and subject to target-native 256 KiB per-object and 512 KiB per-function nested-fixed storage limits. The wider ownership, borrowing, general stack/heap, and per-scope lifetime model remains unfinished.
 - **Statement separation:** newlines separate statements. Semicolons are not part of VEX syntax.
 - **Blocks:** curly braces delimit blocks. Indentation is for readability and has no structural meaning.
 - **Calls:** function calls use parentheses, including standard-library calls such as `say("Hello")`.
@@ -319,7 +319,7 @@ A dynamic `byte[]` is the current mutable binary-buffer type. It is separate fro
 - `write_file(path, bytes) -> int` opens in binary write mode (truncating an existing file), writes the complete buffer, and returns the byte count or `-1` on ordinary I/O failure. A failure after partial output may leave a partially written file.
 - File paths must be non-empty and must not contain embedded NUL bytes. Both file operations close the file before returning; no long-lived handle is exposed.
 - File-I/O failure reporting currently uses the `-1` sentinel. A general `Result` type, structured OS error values, streaming file handles, and directory APIs are not implemented.
-- Buffer allocations follow the existing dynamic-array program-lifetime runtime model. Allocation failure traps. The language still has no borrowed slice or general ownership/borrowing checker, no user-visible allocator selection, and no deterministic allocation-failure test interface.
+- Buffer allocations use the generated invocation's runtime allocator state and are released on normal entry return. Allocation failure traps; traps do not unwind VEX allocations. The internal C/LLVM callable test interface accepts allocator callbacks and deterministic failure injection, but this is not a VEX source-level allocator API or recoverable error interface. The language still has no borrowed slice or general ownership/borrowing checker, user-visible allocator selection, or per-scope release.
 
 The C and LLVM backends implement these operations with the same checked bounds, unsigned width, byte order, append/truncate, and error-return behavior. They are compiler-known runtime operations rather than importable modules.
 
