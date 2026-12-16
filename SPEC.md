@@ -180,16 +180,3 @@ The selected direction is hybrid, but a complete memory model has not been desig
 - interaction with collections and strings.
 
 This draft does not specify a default tracing garbage collector or finalize the runtime's allocation strategy.
-
-## 7. Unspecified areas
-
-The following areas are outside the guarantees of this draft. Their absence should be treated as an implementation or language-design limitation, not as an implied behavior:
-
-- whether `const` means immutable binding only or compile-time evaluation;
-- string interpolation and escaping beyond the lexical rules above;
-- function overloading and default arguments;
-- array and structure layout;
-- ownership, borrowing, and pointer safety;
-- module and import syntax;
-- ABI and foreign-function interface;
-- target architectures and optimization semantics.
