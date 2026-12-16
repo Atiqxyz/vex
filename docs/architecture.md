@@ -30,8 +30,8 @@ Backend interface ------> backend-neutral output + diagnostics
     |
     +-------------------> C backend -> portable C11 source (implemented)
     |
-    +-------------------> LLVM backend -> textual LLVM IR (initial implementation)
-                          -> Clang native executable path (initial integration)
+    +-------------------> LLVM backend -> textual LLVM IR (implemented)
+                          -> Clang-compatible native executable path (implemented)
 ~~~
 
 The frontend should not depend on a particular output backend. In particular, the parser should not emit C text directly. A typed, backend-independent representation gives VEX room to change its native code-generation strategy without rewriting the language frontend.
@@ -42,7 +42,7 @@ The backend boundary is represented by `Backend`, `BackendResult`, and `create_b
 
 ### Source management
 
-`SourceFile` owns an immutable source buffer and its path. A `SourceSpan` stores a half-open byte range into that source buffer. Line starts are indexed once, allowing token and diagnostic locations to be recovered without copying token spelling. The CLI's import-aware loader canonicalizes and recursively expands quoted relative imports into a source bundle, retaining an origin map so diagnostics still identify the file that introduced each span. This is a merged translation unit, not separate module compilation.
+`SourceFile` owns an immutable source buffer and its path. A `SourceSpan` stores a half-open byte range into that source buffer. Line starts are indexed once, allowing token and diagnostic locations to be recovered without copying token spelling. The CLI's import-aware loader canonicalizes and recursively loads quoted relative imports into a source bundle, retaining an origin map so diagnostics still identify the file that introduced each span. The resolved graph preserves each file's module identity and namespace through semantic analysis; declarations are lowered into one typed IR program and one native executable. This is not cached separate-object compilation.
 
 ### Diagnostics
 
@@ -142,7 +142,7 @@ The architecture borrows broad design lessons from established compilers, not th
 - [x] Cross-platform CMake build and CI configuration
 - [x] Inferred fixed-size primitive arrays, indexing, indexed updates, and array iteration
 - [x] Half-open and inclusive integer ranges in `for-in` loops
-- [ ] Dynamic collections, slices, and general iterable types
+- [x] Dynamic arrays and collection operations (length, capacity, reserve, push, pop)\n- [ ] Slices and general iterable types
 - [x] Typed SSA intermediate representation, semantic metadata, verifier, and AST-to-IR lowering
 - [x] Backend interface and factory with C and LLVM backends registered
 - [x] Initial C11 code-generation backend
