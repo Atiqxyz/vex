@@ -142,7 +142,8 @@ The architecture borrows broad design lessons from established compilers, not th
 - [x] Cross-platform CMake build and CI configuration
 - [x] Inferred fixed-size primitive arrays, indexing, indexed updates, and array iteration
 - [x] Half-open and inclusive integer ranges in `for-in` loops
-- [x] Dynamic arrays and collection operations (length, capacity, reserve, push, pop)\n- [ ] Slices and general iterable types
+- [x] Dynamic arrays and collection operations (length, capacity, reserve, push, pop)
+- [ ] Slices and general iterable types
 - [x] Typed SSA intermediate representation, semantic metadata, verifier, and AST-to-IR lowering
 - [x] Backend interface and factory with C and LLVM backends registered
 - [x] Initial C11 code-generation backend
