@@ -401,7 +401,7 @@ The C backend can emit C11 source; the compiler's build/run commands can invoke 
 - global variables shared between separately declared functions (not implemented; current top-level bindings belong to implicit-entry execution);
 - string interpolation and escaping;
 - function overloading and default arguments;
-- array and structure layout;
+- explicit packed/aligned layout controls and stable cross-platform byte representation (current structures use target-native ABI layout, with field order, padding, alignment, and allocation size defined per target);
 - ownership, borrowing, and pointer safety;
 - cached separate compilation, module interfaces, package identity/build manifests, re-exports, and dependency/package management (the source-level module system with aliases and `pub` visibility is implemented; see [modules and import resolution](docs/import-resolution.md));
 - ABI and foreign-function interface;
